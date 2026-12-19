@@ -159,8 +159,8 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
   defaultExportFormat: 'image/jpeg',
   defaultQuality: 92,
   defaultDpi: 300,
-  defaultPaperId: 'a4',
-  defaultPassportPresetId: 'passport-bd-45x55',
+  defaultPaperId: '4r',
+  defaultPassportPresetId: 'passport-bd-40x50',
 };
 
 export interface ElectronAPI {

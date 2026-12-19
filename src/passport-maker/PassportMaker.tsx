@@ -1,15 +1,145 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { FolderOpen, Printer, Download, Wand2, Scissors } from 'lucide-react';
+import { FolderOpen, Printer, Download, Wand2, Scissors, Plus, Trash2, RotateCcw, Check, X } from 'lucide-react';
 import type { DimensionUnit } from '../types';
 import {
   BG_SWATCH_PRESETS,
   PAPER_PRESETS,
-  PHOTO_PRESETS,
   toMm,
   toPixels,
 } from '../image-engine/units';
 import { cloneImageData, imageDataToCanvas, loadFileToImageData } from '../image-engine/canvasRenderer';
 import { compositeOverColor, getBorderSeeds, removeBackgroundFloodFill } from '../image-engine/background';
+
+const CUSTOM_PRESETS_KEY = 'my-photoshop-passport-presets-v1';
+
+interface LayoutPreset {
+  id: string;
+  name: string;
+  width: number;
+  height: number;
+  unit: DimensionUnit;
+  dpi: number;
+  copies: number;
+  paperId: '4r' | 'a4' | 'custom';
+  landscape: boolean;
+  gapMm: number;
+  builtIn?: boolean;
+}
+
+const DEFAULT_LAYOUT_PRESETS: LayoutPreset[] = [
+  {
+    id: 'layout-2-passport',
+    name: '2 Photos — Passport (40 × 50 mm)',
+    width: 40,
+    height: 50,
+    unit: 'mm',
+    dpi: 300,
+    copies: 2,
+    paperId: '4r',
+    landscape: false,
+    gapMm: 8,
+    builtIn: true,
+  },
+  {
+    id: 'layout-4-passport',
+    name: '4 Photos — Passport (40 × 50 mm)',
+    width: 40,
+    height: 50,
+    unit: 'mm',
+    dpi: 300,
+    copies: 4,
+    paperId: '4r',
+    landscape: false,
+    gapMm: 8,
+    builtIn: true,
+  },
+  {
+    id: 'layout-nid',
+    name: 'NID Card (85.6 × 54 mm)',
+    width: 85.6,
+    height: 54,
+    unit: 'mm',
+    dpi: 300,
+    copies: 2,
+    paperId: '4r',
+    landscape: false,
+    gapMm: 8,
+    builtIn: true,
+  },
+];
+
+const SHEET_OPTIONS = PAPER_PRESETS.filter((p) => p.id === '4r' || p.id === 'a4' || p.id === 'custom');
+
+interface SheetBox {
+  id: string;
+  xMm: number;
+  yMm: number;
+  wMm: number;
+  hMm: number;
+}
+
+type BoxHandle = 'move' | 'nw' | 'n' | 'ne' | 'e' | 'se' | 's' | 'sw' | 'w';
+
+function buildGridBoxes(
+  sheetMmW: number,
+  sheetMmH: number,
+  photoMmW: number,
+  photoMmH: number,
+  copies: number,
+  gapMm: number,
+  marginMm: number
+): SheetBox[] {
+  const cols = Math.max(1, Math.floor((sheetMmW - marginMm * 2 + gapMm) / (photoMmW + gapMm)));
+  const maxRows = Math.max(1, Math.floor((sheetMmH - marginMm * 2 + gapMm) / (photoMmH + gapMm)));
+  const placeCount = Math.max(1, Math.min(copies, cols * maxRows));
+  const rowsUsed = Math.max(1, Math.ceil(placeCount / cols));
+  const colsUsed = Math.min(cols, placeCount);
+  const totalGridW = colsUsed * photoMmW + (colsUsed - 1) * gapMm;
+  const totalGridH = rowsUsed * photoMmH + (rowsUsed - 1) * gapMm;
+  const startY = Math.max(0, (sheetMmH - totalGridH) / 2);
+
+  const boxes: SheetBox[] = [];
+  let placed = 0;
+  for (let row = 0; row < rowsUsed && placed < placeCount; row++) {
+    const itemsInRow = Math.min(cols, placeCount - placed);
+    const rowWidth = itemsInRow * photoMmW + (itemsInRow - 1) * gapMm;
+    const blockBaseX = Math.max(0, (sheetMmW - totalGridW) / 2);
+    const startX = blockBaseX + (totalGridW - rowWidth) / 2;
+    const yMm = startY + row * (photoMmH + gapMm);
+    for (let col = 0; col < itemsInRow; col++) {
+      boxes.push({
+        id: `box-${placed + 1}`,
+        xMm: Number((startX + col * (photoMmW + gapMm)).toFixed(2)),
+        yMm: Number(yMm.toFixed(2)),
+        wMm: Number(photoMmW.toFixed(2)),
+        hMm: Number(photoMmH.toFixed(2)),
+      });
+      placed++;
+    }
+  }
+  return boxes;
+}
+
+function loadLayoutPresets(): LayoutPreset[] {
+  try {
+    const raw = localStorage.getItem(CUSTOM_PRESETS_KEY);
+    if (!raw) return DEFAULT_LAYOUT_PRESETS;
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed) || parsed.length === 0) return DEFAULT_LAYOUT_PRESETS;
+    const valid = parsed.filter(
+      (p): p is LayoutPreset =>
+        p &&
+        typeof p.id === 'string' &&
+        typeof p.name === 'string' &&
+        typeof p.width === 'number' &&
+        typeof p.height === 'number' &&
+        ['mm', 'cm', 'px', 'in'].includes(p.unit)
+    );
+    return valid.length > 0 ? valid : DEFAULT_LAYOUT_PRESETS;
+  } catch {
+    return DEFAULT_LAYOUT_PRESETS;
+  }
+}
 
 interface PassportMakerProps {
   sourceImage: ImageData | null;
@@ -24,12 +154,14 @@ interface PassportMakerProps {
 export const PassportMaker: React.FC<PassportMakerProps> = ({
   sourceImage,
   defaultDpi,
-  defaultPaperId,
-  defaultPresetId,
+  defaultPaperId: _defaultPaperId,
+  defaultPresetId: _defaultPresetId,
   onExportCanvas,
   onPrintSheet,
   onNotify,
 }) => {
+  void _defaultPaperId;
+  void _defaultPresetId;
   const fileInputRef = useRef<HTMLInputElement>(null);
   const cropCanvasRef = useRef<HTMLCanvasElement>(null);
   const sheetCanvasRef = useRef<HTMLCanvasElement>(null);
@@ -41,7 +173,8 @@ export const PassportMaker: React.FC<PassportMakerProps> = ({
     origOy: 0,
   });
 
-  const initialPreset = PHOTO_PRESETS.find((p) => p.id === defaultPresetId) || PHOTO_PRESETS[0];
+  const [presets, setPresets] = useState<LayoutPreset[]>(loadLayoutPresets);
+  const initialPreset = presets[0] || DEFAULT_LAYOUT_PRESETS[0];
 
   const [portrait, setPortrait] = useState<ImageData | null>(() => (sourceImage ? cloneImageData(sourceImage) : null));
   const [presetId, setPresetId] = useState(initialPreset.id);
@@ -49,6 +182,10 @@ export const PassportMaker: React.FC<PassportMakerProps> = ({
   const [photoH, setPhotoH] = useState(initialPreset.height);
   const [unit, setUnit] = useState<DimensionUnit>(initialPreset.unit);
   const [dpi, setDpi] = useState(defaultDpi || initialPreset.dpi);
+
+  // Add custom preset inline form state
+  const [showAddPreset, setShowAddPreset] = useState(false);
+  const [newPresetName, setNewPresetName] = useState('');
 
   // Positioning inside single passport frame
   const [scale, setScale] = useState(1.0);
@@ -60,16 +197,59 @@ export const PassportMaker: React.FC<PassportMakerProps> = ({
   const [bgHex, setBgHex] = useState('#FFFFFF');
   const [removeTol, setRemoveTol] = useState(28);
 
-  // Sheet layout
-  const [paperId, setPaperId] = useState(defaultPaperId || 'a4');
+  // Sheet layout (defaults to 2 copies on 4×6 in / 4R Portrait with 8 mm cutting gap)
+  const [paperId, setPaperId] = useState<string>(initialPreset.paperId || '4r');
   const [customPaperW, setCustomPaperW] = useState(210);
   const [customPaperH, setCustomPaperH] = useState(297);
-  const [landscape, setLandscape] = useState(false);
-  const [copies, setCopies] = useState(8);
-  const [gapMm, setGapMm] = useState(3);
-  const [marginMm, setMarginMm] = useState(6);
+  const [landscape, setLandscape] = useState(initialPreset.landscape || false);
+  const [copies, setCopies] = useState(initialPreset.copies || 2);
+  const [gapMm, setGapMm] = useState(initialPreset.gapMm || 8);
+  const [marginMm, setMarginMm] = useState(5);
   const [drawCutLines, setDrawCutLines] = useState(true);
   const [drawBorder, setDrawBorder] = useState(true);
+
+  // Individual draggable & resizable boxes on the print sheet
+  const sheetFrameRef = useRef<HTMLDivElement>(null);
+  const [sheetBoxes, setSheetBoxes] = useState<SheetBox[]>(() => {
+    const p = SHEET_OPTIONS.find((s) => s.id === (initialPreset.paperId || '4r')) || SHEET_OPTIONS[0];
+    const sw = initialPreset.landscape ? p.heightMm : p.widthMm;
+    const sh = initialPreset.landscape ? p.widthMm : p.heightMm;
+    return buildGridBoxes(
+      sw,
+      sh,
+      toMm(initialPreset.width, initialPreset.unit, defaultDpi || initialPreset.dpi),
+      toMm(initialPreset.height, initialPreset.unit, defaultDpi || initialPreset.dpi),
+      initialPreset.copies || 2,
+      initialPreset.gapMm || 8,
+      5
+    );
+  });
+  const [selectedBoxId, setSelectedBoxId] = useState<string | null>(null);
+  const [hasCustomLayout, setHasCustomLayout] = useState(false);
+  const [activeBoxDrag, setActiveBoxDrag] = useState<{
+    id: string;
+    handle: BoxHandle;
+    snapX: number | null;
+    snapY: number | null;
+  } | null>(null);
+  const boxDragRef = useRef<{
+    id: string;
+    handle: BoxHandle;
+    startClientX: number;
+    startClientY: number;
+    origBox: SheetBox;
+    rectW: number;
+    rectH: number;
+  } | null>(null);
+  const lastGridSigRef = useRef<string>('');
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(CUSTOM_PRESETS_KEY, JSON.stringify(presets));
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, [presets]);
 
   useEffect(() => {
     if (sourceImage && !portrait) {
@@ -82,21 +262,103 @@ export const PassportMaker: React.FC<PassportMakerProps> = ({
   const photoMmW = toMm(photoW, unit, dpi);
   const photoMmH = toMm(photoH, unit, dpi);
 
-  const selectedPaper = PAPER_PRESETS.find((p) => p.id === paperId) || PAPER_PRESETS[0];
+  const selectedPaper = SHEET_OPTIONS.find((p) => p.id === paperId) || SHEET_OPTIONS[0];
   const basePaperW = paperId === 'custom' ? customPaperW : selectedPaper.widthMm;
   const basePaperH = paperId === 'custom' ? customPaperH : selectedPaper.heightMm;
   const sheetMmW = landscape ? basePaperH : basePaperW;
   const sheetMmH = landscape ? basePaperW : basePaperH;
 
-  const handleSelectPreset = (id: string) => {
-    setPresetId(id);
-    const p = PHOTO_PRESETS.find((item) => item.id === id);
-    if (p) {
-      setPhotoW(p.width);
-      setPhotoH(p.height);
-      setUnit(p.unit);
-      setDpi(p.dpi);
+  const gridSignature = `${sheetMmW}|${sheetMmH}|${photoMmW.toFixed(2)}|${photoMmH.toFixed(2)}|${copies}|${gapMm}|${marginMm}`;
+  useEffect(() => {
+    if (lastGridSigRef.current === '') {
+      lastGridSigRef.current = gridSignature;
+      return;
     }
+    if (lastGridSigRef.current !== gridSignature) {
+      lastGridSigRef.current = gridSignature;
+      setSheetBoxes(buildGridBoxes(sheetMmW, sheetMmH, photoMmW, photoMmH, copies, gapMm, marginMm));
+      setHasCustomLayout(false);
+      setSelectedBoxId(null);
+    }
+  }, [gridSignature, sheetMmW, sheetMmH, photoMmW, photoMmH, copies, gapMm, marginMm]);
+
+  const handleResetLayout = () => {
+    setSheetBoxes(buildGridBoxes(sheetMmW, sheetMmH, photoMmW, photoMmH, copies, gapMm, marginMm));
+    setHasCustomLayout(false);
+    setSelectedBoxId(null);
+  };
+
+  const applyPreset = (p: LayoutPreset) => {
+    setPresetId(p.id);
+    setPhotoW(p.width);
+    setPhotoH(p.height);
+    setUnit(p.unit);
+    setDpi(p.dpi);
+    setCopies(p.copies);
+    setPaperId(p.paperId === 'a4' || p.paperId === 'custom' ? p.paperId : '4r');
+    setLandscape(Boolean(p.landscape));
+    setGapMm(p.gapMm ?? 8);
+    setHasCustomLayout(false);
+    setSelectedBoxId(null);
+  };
+
+  const handleSelectPreset = (id: string) => {
+    const p = presets.find((item) => item.id === id);
+    if (p) applyPreset(p);
+  };
+
+  const handleAddPreset = () => {
+    const trimmed = newPresetName.trim() || `${photoW} × ${photoH} ${unit} (${copies})`;
+    const created: LayoutPreset = {
+      id: `custom-${Date.now()}`,
+      name: trimmed,
+      width: Math.max(1, Number(photoW) || 40),
+      height: Math.max(1, Number(photoH) || 50),
+      unit,
+      dpi: Math.max(72, Math.min(600, Number(dpi) || 300)),
+      copies: Math.max(1, Math.min(64, Number(copies) || 2)),
+      paperId: paperId === 'a4' || paperId === 'custom' ? paperId : '4r',
+      landscape,
+      gapMm: Math.max(0, Number(gapMm) || 8),
+      builtIn: false,
+    };
+    setPresets((prev) => [...prev, created]);
+    setPresetId(created.id);
+    setNewPresetName('');
+    setShowAddPreset(false);
+    onNotify(`Added layout "${trimmed}"`);
+  };
+
+  const handleRemoveSelectedPreset = () => {
+    if (presets.length <= 1) return;
+    const target = presets.find((p) => p.id === presetId);
+    if (!target) return;
+    const next = presets.filter((p) => p.id !== presetId);
+    setPresets(next);
+    applyPreset(next[0]);
+    onNotify(`Removed layout "${target.name}"`);
+  };
+
+  const handleRestoreDefaultPresets = () => {
+    setPresets((prev) => {
+      const customOnly = prev.filter((p) => !p.builtIn);
+      const merged = [...DEFAULT_LAYOUT_PRESETS, ...customOnly];
+      return merged;
+    });
+    applyPreset(DEFAULT_LAYOUT_PRESETS[0]);
+    onNotify('Restored default passport layouts');
+  };
+
+  const hasMissingBuiltIns = DEFAULT_LAYOUT_PRESETS.some((def) => !presets.some((p) => p.id === def.id));
+
+  const handleCopiesChange = (value: number) => {
+    const next = Math.max(1, Math.min(64, Number.isFinite(value) ? Math.round(value) : 1));
+    setCopies(next);
+    if (next === 2) {
+      setPaperId('4r');
+      setLandscape(false);
+    }
+    setHasCustomLayout(false);
   };
 
   const handleImport = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -168,10 +430,7 @@ export const PassportMaker: React.FC<PassportMakerProps> = ({
   const renderSheetCanvas = (targetDpi = dpi): HTMLCanvasElement => {
     const sheetPxW = Math.max(200, Math.round((sheetMmW / 25.4) * targetDpi));
     const sheetPxH = Math.max(200, Math.round((sheetMmH / 25.4) * targetDpi));
-    const itemPxW = Math.max(20, Math.round((photoMmW / 25.4) * targetDpi));
-    const itemPxH = Math.max(20, Math.round((photoMmH / 25.4) * targetDpi));
     const gapPx = Math.round((gapMm / 25.4) * targetDpi);
-    const marginPx = Math.round((marginMm / 25.4) * targetDpi);
 
     const canvas = document.createElement('canvas');
     canvas.width = sheetPxW;
@@ -181,47 +440,53 @@ export const PassportMaker: React.FC<PassportMakerProps> = ({
     ctx.fillRect(0, 0, sheetPxW, sheetPxH);
 
     const single = renderSinglePassportCanvas(false);
-    const cols = Math.max(1, Math.floor((sheetPxW - marginPx * 2 + gapPx) / (itemPxW + gapPx)));
+    // Keep crop marks cleanly inside half the gap so adjacent boxes stay crisp for scissors
+    const tick = Math.max(4, Math.min(Math.round(targetDpi / 28), gapPx > 0 ? Math.floor(gapPx * 0.4) : Math.round(targetDpi / 35)));
 
-    let placed = 0;
-    for (let row = 0; placed < copies; row++) {
-      const y = marginPx + row * (itemPxH + gapPx);
-      if (y + itemPxH > sheetPxH - marginPx + 2 && row > 0) break;
-      for (let col = 0; col < cols && placed < copies; col++) {
-        const x = marginPx + col * (itemPxW + gapPx);
-        ctx.drawImage(single, x, y, itemPxW, itemPxH);
+    for (const box of sheetBoxes) {
+      const x = Math.round((box.xMm / 25.4) * targetDpi);
+      const y = Math.round((box.yMm / 25.4) * targetDpi);
+      const bw = Math.max(10, Math.round((box.wMm / 25.4) * targetDpi));
+      const bh = Math.max(10, Math.round((box.hMm / 25.4) * targetDpi));
 
-        if (drawBorder) {
-          ctx.strokeStyle = '#94a3b8';
-          ctx.lineWidth = Math.max(1, targetDpi / 220);
-          ctx.strokeRect(x, y, itemPxW, itemPxH);
-        }
+      // Draw photo using proportional cover-crop inside each resized box
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(x, y, bw, bh);
+      ctx.clip();
+      const s = Math.max(bw / single.width, bh / single.height);
+      const dw = single.width * s;
+      const dh = single.height * s;
+      ctx.drawImage(single, x + (bw - dw) / 2, y + (bh - dh) / 2, dw, dh);
+      ctx.restore();
 
-        if (drawCutLines) {
-          const tick = Math.max(6, Math.round(targetDpi / 28));
-          ctx.strokeStyle = '#64748b';
-          ctx.lineWidth = Math.max(1, targetDpi / 300);
-          // Corner crop marks
-          ctx.beginPath();
-          ctx.moveTo(x - tick, y);
-          ctx.lineTo(x - 2, y);
-          ctx.moveTo(x, y - tick);
-          ctx.lineTo(x, y - 2);
-          ctx.moveTo(x + itemPxW + 2, y);
-          ctx.lineTo(x + itemPxW + tick, y);
-          ctx.moveTo(x + itemPxW, y - tick);
-          ctx.lineTo(x + itemPxW, y - 2);
-          ctx.moveTo(x - tick, y + itemPxH);
-          ctx.lineTo(x - 2, y + itemPxH);
-          ctx.moveTo(x, y + itemPxH + 2);
-          ctx.lineTo(x, y + itemPxH + tick);
-          ctx.moveTo(x + itemPxW + 2, y + itemPxH);
-          ctx.lineTo(x + itemPxW + tick, y + itemPxH);
-          ctx.moveTo(x + itemPxW, y + itemPxH + 2);
-          ctx.lineTo(x + itemPxW, y + itemPxH + tick);
-          ctx.stroke();
-        }
-        placed++;
+      if (drawBorder) {
+        ctx.strokeStyle = '#94a3b8';
+        ctx.lineWidth = Math.max(1, targetDpi / 220);
+        ctx.strokeRect(x, y, bw, bh);
+      }
+
+      if (drawCutLines) {
+        ctx.strokeStyle = '#64748b';
+        ctx.lineWidth = Math.max(1, targetDpi / 300);
+        ctx.beginPath();
+        ctx.moveTo(x - tick, y);
+        ctx.lineTo(x - 2, y);
+        ctx.moveTo(x, y - tick);
+        ctx.lineTo(x, y - 2);
+        ctx.moveTo(x + bw + 2, y);
+        ctx.lineTo(x + bw + tick, y);
+        ctx.moveTo(x + bw, y - tick);
+        ctx.lineTo(x + bw, y - 2);
+        ctx.moveTo(x - tick, y + bh);
+        ctx.lineTo(x - 2, y + bh);
+        ctx.moveTo(x, y + bh + 2);
+        ctx.lineTo(x, y + bh + tick);
+        ctx.moveTo(x + bw + 2, y + bh);
+        ctx.lineTo(x + bw + tick, y + bh);
+        ctx.moveTo(x + bw, y + bh + 2);
+        ctx.lineTo(x + bw, y + bh + tick);
+        ctx.stroke();
       }
     }
 
@@ -268,6 +533,129 @@ export const PassportMaker: React.FC<PassportMakerProps> = ({
   const maxRows = Math.max(1, Math.floor((sheetMmH - marginMm * 2 + gapMm) / (photoMmH + gapMm)));
   const maxFit = maxPerRow * maxRows;
 
+  // Keep ref in sync for smooth window pointer dragging without nesting state setters
+  const sheetBoxesRef = useRef<SheetBox[]>(sheetBoxes);
+  sheetBoxesRef.current = sheetBoxes;
+
+  // Individual box move + 8-handle resize with temporary smart alignment guides
+  const handleStartBoxDrag = (box: SheetBox, handle: BoxHandle, e: React.PointerEvent) => {
+    if (e.button !== 0 || !sheetFrameRef.current) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const rect = sheetFrameRef.current.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return;
+    setSelectedBoxId(box.id);
+    boxDragRef.current = {
+      id: box.id,
+      handle,
+      startClientX: e.clientX,
+      startClientY: e.clientY,
+      origBox: { ...box },
+      rectW: rect.width,
+      rectH: rect.height,
+    };
+    setActiveBoxDrag({ id: box.id, handle, snapX: null, snapY: null });
+
+    const SNAP_TOL = 1.6;
+    const MIN_SIZE = 10;
+
+    const onMove = (ev: PointerEvent) => {
+      const st = boxDragRef.current;
+      if (!st) return;
+      const dxMm = ((ev.clientX - st.startClientX) / st.rectW) * sheetMmW;
+      const dyMm = ((ev.clientY - st.startClientY) / st.rectH) * sheetMmH;
+      const ob = st.origBox;
+      let { xMm, yMm, wMm, hMm } = ob;
+      let snapX: number | null = null;
+      let snapY: number | null = null;
+
+      // Candidate snap lines: page center + edges & centers of every other box
+      const xTargets: number[] = [sheetMmW / 2];
+      const yTargets: number[] = [sheetMmH / 2];
+      for (const other of sheetBoxesRef.current) {
+        if (other.id === st.id) continue;
+        xTargets.push(other.xMm, other.xMm + other.wMm / 2, other.xMm + other.wMm);
+        yTargets.push(other.yMm, other.yMm + other.hMm / 2, other.yMm + other.hMm);
+      }
+
+      if (st.handle === 'move') {
+        xMm = Math.max(0, Math.min(sheetMmW - wMm, ob.xMm + dxMm));
+        yMm = Math.max(0, Math.min(sheetMmH - hMm, ob.yMm + dyMm));
+
+        // Snap left, center, or right edge to closest target
+        for (const t of xTargets) {
+          if (Math.abs(xMm - t) < SNAP_TOL) { xMm = t; snapX = t; break; }
+          if (Math.abs(xMm + wMm / 2 - t) < SNAP_TOL) { xMm = t - wMm / 2; snapX = t; break; }
+          if (Math.abs(xMm + wMm - t) < SNAP_TOL) { xMm = t - wMm; snapX = t; break; }
+        }
+        for (const t of yTargets) {
+          if (Math.abs(yMm - t) < SNAP_TOL) { yMm = t; snapY = t; break; }
+          if (Math.abs(yMm + hMm / 2 - t) < SNAP_TOL) { yMm = t - hMm / 2; snapY = t; break; }
+          if (Math.abs(yMm + hMm - t) < SNAP_TOL) { yMm = t - hMm; snapY = t; break; }
+        }
+        xMm = Math.max(0, Math.min(sheetMmW - wMm, xMm));
+        yMm = Math.max(0, Math.min(sheetMmH - hMm, yMm));
+      } else {
+        const h = st.handle;
+        if (h.includes('e')) {
+          let right = Math.max(ob.xMm + MIN_SIZE, Math.min(sheetMmW, ob.xMm + ob.wMm + dxMm));
+          for (const t of xTargets) {
+            if (Math.abs(right - t) < SNAP_TOL && t > ob.xMm + MIN_SIZE) { right = t; snapX = t; break; }
+          }
+          wMm = right - ob.xMm;
+        }
+        if (h.includes('w')) {
+          let left = Math.max(0, Math.min(ob.xMm + ob.wMm - MIN_SIZE, ob.xMm + dxMm));
+          for (const t of xTargets) {
+            if (Math.abs(left - t) < SNAP_TOL && t < ob.xMm + ob.wMm - MIN_SIZE) { left = t; snapX = t; break; }
+          }
+          wMm = ob.xMm + ob.wMm - left;
+          xMm = left;
+        }
+        if (h.includes('s')) {
+          let bottom = Math.max(ob.yMm + MIN_SIZE, Math.min(sheetMmH, ob.yMm + ob.hMm + dyMm));
+          for (const t of yTargets) {
+            if (Math.abs(bottom - t) < SNAP_TOL && t > ob.yMm + MIN_SIZE) { bottom = t; snapY = t; break; }
+          }
+          hMm = bottom - ob.yMm;
+        }
+        if (h.includes('n')) {
+          let top = Math.max(0, Math.min(ob.yMm + ob.hMm - MIN_SIZE, ob.yMm + dyMm));
+          for (const t of yTargets) {
+            if (Math.abs(top - t) < SNAP_TOL && t < ob.yMm + ob.hMm - MIN_SIZE) { top = t; snapY = t; break; }
+          }
+          hMm = ob.yMm + ob.hMm - top;
+          yMm = top;
+        }
+      }
+
+      const nextBox: SheetBox = {
+        id: st.id,
+        xMm: Number(xMm.toFixed(2)),
+        yMm: Number(yMm.toFixed(2)),
+        wMm: Number(wMm.toFixed(2)),
+        hMm: Number(hMm.toFixed(2)),
+      };
+      setSheetBoxes((curr) => curr.map((b) => (b.id === st.id ? nextBox : b)));
+      setActiveBoxDrag({ id: st.id, handle: st.handle, snapX, snapY });
+      setHasCustomLayout(true);
+    };
+
+    const onUp = () => {
+      boxDragRef.current = null;
+      setActiveBoxDrag(null);
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onUp);
+    };
+
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onUp);
+  };
+
+  const activeDraggingBox = activeBoxDrag ? sheetBoxes.find((b) => b.id === activeBoxDrag.id) || null : null;
+
   return (
     <div className="flex flex-1 min-h-0 overflow-hidden bg-slate-200 dark:bg-[#141518]">
       <input
@@ -291,20 +679,97 @@ export const PassportMaker: React.FC<PassportMakerProps> = ({
           </button>
         </div>
 
-        {/* Dimensions */}
+        {/* Dimensions & Editable Layout Presets */}
         <section className="space-y-2.5 pt-2 border-t border-slate-200 dark:border-zinc-800">
-          <h3 className="text-[11px] font-semibold text-slate-700 dark:text-zinc-200">Photo Size & DPI</h3>
-          <select
-            value={presetId}
-            onChange={(e) => handleSelectPreset(e.target.value)}
-            className="w-full px-2.5 py-1.5 rounded bg-white dark:bg-zinc-900 border border-slate-300 dark:border-zinc-700 text-slate-900 dark:text-zinc-100"
-          >
-            {PHOTO_PRESETS.filter((p) => p.category !== 'signature').map((p) => (
-              <option key={p.id} value={p.id}>
-                {p.name}
-              </option>
-            ))}
-          </select>
+          <div className="flex items-center justify-between gap-2">
+            <h3 className="text-[11px] font-semibold text-slate-700 dark:text-zinc-200">Photo Size & Layout</h3>
+            <div className="flex items-center gap-1">
+              {hasMissingBuiltIns && (
+                <button
+                  type="button"
+                  onClick={handleRestoreDefaultPresets}
+                  title="Restore default 2 Photos, 4 Photos, and NID layouts"
+                  className="flex items-center gap-0.5 px-1.5 py-0.5 rounded text-[10px] text-slate-600 dark:text-zinc-300 border border-slate-300 dark:border-zinc-700 hover:border-blue-500 cursor-pointer"
+                >
+                  <RotateCcw className="w-2.5 h-2.5" />
+                  Reset
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => {
+                  setNewPresetName(`${photoW} × ${photoH} ${unit} (${copies})`);
+                  setShowAddPreset((v) => !v);
+                }}
+                title="Save current size as a new layout preset"
+                className="flex items-center gap-0.5 px-1.5 py-0.5 rounded text-[10px] font-medium bg-blue-600 text-white hover:bg-blue-500 cursor-pointer"
+              >
+                <Plus className="w-2.5 h-2.5" />
+                Add
+              </button>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-1.5">
+            <select
+              value={presetId}
+              onChange={(e) => handleSelectPreset(e.target.value)}
+              className="flex-1 min-w-0 px-2.5 py-1.5 rounded bg-white dark:bg-zinc-900 border border-slate-300 dark:border-zinc-700 text-slate-900 dark:text-zinc-100"
+            >
+              {presets.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.name}
+                </option>
+              ))}
+            </select>
+            <button
+              type="button"
+              disabled={presets.length <= 1}
+              onClick={handleRemoveSelectedPreset}
+              title="Remove selected size from list"
+              className="p-1.5 rounded bg-white dark:bg-zinc-900 border border-slate-300 dark:border-zinc-700 text-slate-500 dark:text-zinc-400 hover:text-red-600 dark:hover:text-red-400 hover:border-red-400 disabled:opacity-35 disabled:cursor-not-allowed cursor-pointer shrink-0"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+            </button>
+          </div>
+
+          {showAddPreset && (
+            <div className="p-2 rounded bg-slate-100 dark:bg-zinc-900/90 border border-slate-300 dark:border-zinc-700 space-y-1.5">
+              <div className="text-[10px] text-slate-600 dark:text-zinc-400">
+                Save {photoW} × {photoH} {unit} · {copies} {copies === 1 ? 'copy' : 'copies'} · {selectedPaper.id === '4r' ? '4×6' : selectedPaper.id === 'a4' ? 'A4' : 'Custom'}
+              </div>
+              <div className="flex items-center gap-1">
+                <input
+                  type="text"
+                  value={newPresetName}
+                  onChange={(e) => setNewPresetName(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') handleAddPreset();
+                    if (e.key === 'Escape') setShowAddPreset(false);
+                  }}
+                  placeholder="Preset name (e.g. Stamp 20×25)"
+                  className="flex-1 min-w-0 px-2 py-1 rounded text-[11px] bg-white dark:bg-zinc-800 border border-slate-300 dark:border-zinc-600 text-slate-900 dark:text-zinc-100"
+                  autoFocus
+                />
+                <button
+                  type="button"
+                  onClick={handleAddPreset}
+                  title="Save size"
+                  className="p-1 rounded bg-blue-600 text-white hover:bg-blue-500 cursor-pointer shrink-0"
+                >
+                  <Check className="w-3.5 h-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowAddPreset(false)}
+                  title="Cancel"
+                  className="p-1 rounded bg-white dark:bg-zinc-800 border border-slate-300 dark:border-zinc-600 text-slate-600 dark:text-zinc-300 hover:bg-slate-200 dark:hover:bg-zinc-700 cursor-pointer shrink-0"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            </div>
+          )}
 
           <div className="grid grid-cols-3 gap-2">
             <div>
@@ -415,10 +880,13 @@ export const PassportMaker: React.FC<PassportMakerProps> = ({
           <div className="grid grid-cols-2 gap-2">
             <select
               value={paperId}
-              onChange={(e) => setPaperId(e.target.value)}
+              onChange={(e) => {
+                setPaperId(e.target.value);
+                setHasCustomLayout(false);
+              }}
               className="col-span-2 px-2.5 py-1.5 rounded bg-white dark:bg-zinc-900 border border-slate-300 dark:border-zinc-700 text-slate-900 dark:text-zinc-100"
             >
-              {PAPER_PRESETS.map((p) => (
+              {SHEET_OPTIONS.map((p) => (
                 <option key={p.id} value={p.id}>
                   {p.name}
                 </option>
@@ -446,7 +914,10 @@ export const PassportMaker: React.FC<PassportMakerProps> = ({
 
           <div className="grid grid-cols-2 gap-1.5">
             <button
-              onClick={() => setLandscape(false)}
+              onClick={() => {
+                setLandscape(false);
+                setHasCustomLayout(false);
+              }}
               className={`py-1 rounded border text-[11px] cursor-pointer ${
                 !landscape
                   ? 'bg-blue-600 text-white border-blue-600 font-medium'
@@ -456,7 +927,10 @@ export const PassportMaker: React.FC<PassportMakerProps> = ({
               Portrait
             </button>
             <button
-              onClick={() => setLandscape(true)}
+              onClick={() => {
+                setLandscape(true);
+                setHasCustomLayout(false);
+              }}
               className={`py-1 rounded border text-[11px] cursor-pointer ${
                 landscape
                   ? 'bg-blue-600 text-white border-blue-600 font-medium'
@@ -475,7 +949,7 @@ export const PassportMaker: React.FC<PassportMakerProps> = ({
                 min={1}
                 max={64}
                 value={copies}
-                onChange={(e) => setCopies(Math.max(1, Math.min(64, Number(e.target.value) || 1)))}
+                onChange={(e) => handleCopiesChange(Number(e.target.value))}
                 className="w-full px-2 py-1 rounded font-mono bg-white dark:bg-zinc-900 border border-slate-300 dark:border-zinc-700 text-slate-900 dark:text-zinc-100"
               />
             </div>
@@ -506,7 +980,7 @@ export const PassportMaker: React.FC<PassportMakerProps> = ({
           <div className="flex items-center justify-between text-[11px] text-slate-500 dark:text-zinc-400">
             <span>Max fitting on sheet: {maxFit}</span>
             <button
-              onClick={() => setCopies(maxFit)}
+              onClick={() => handleCopiesChange(maxFit)}
               className="text-blue-600 dark:text-blue-400 font-medium hover:underline cursor-pointer"
             >
               Fill Sheet
@@ -624,16 +1098,125 @@ export const PassportMaker: React.FC<PassportMakerProps> = ({
           </div>
         </div>
 
-        {/* Print Sheet Preview */}
+        {/* Print Sheet Preview (Move & resize each box individually with temporary smart guide lines) */}
         <div className="flex flex-col items-center gap-2.5 min-w-0">
-          <div className="text-xs font-medium text-slate-700 dark:text-zinc-300">
-            Sheet Preview · {sheetMmW} × {sheetMmH} mm · {Math.min(copies, maxFit)} of {copies} placed
+          <div className="flex items-center gap-3 text-xs font-medium text-slate-700 dark:text-zinc-300">
+            <span>
+              Sheet Preview · {sheetMmW} × {sheetMmH} mm · {sheetBoxes.length} of {copies} placed
+            </span>
+            {hasCustomLayout && (
+              <button
+                type="button"
+                onClick={handleResetLayout}
+                className="text-[11px] font-normal text-blue-600 dark:text-blue-400 hover:underline cursor-pointer"
+              >
+                Reset Layout
+              </button>
+            )}
           </div>
-          <div className="bg-white shadow-2xl border border-slate-300 dark:border-zinc-700 rounded overflow-hidden">
+          <div
+            ref={sheetFrameRef}
+            onPointerDown={() => setSelectedBoxId(null)}
+            className="relative bg-white shadow-2xl border border-slate-300 dark:border-zinc-700 rounded overflow-hidden select-none"
+          >
             <canvas
               ref={sheetCanvasRef}
               className="block max-w-[calc(100vw-680px)] max-h-[calc(100vh-160px)] w-auto h-auto min-w-[260px]"
             />
+
+            {/* Per-box interactive move & 8-handle resize layer */}
+            <div className="absolute inset-0">
+              {sheetBoxes.map((box) => {
+                const isSelected = selectedBoxId === box.id;
+                const isDraggingThis = activeBoxDrag?.id === box.id;
+                return (
+                  <div
+                    key={box.id}
+                    onPointerDown={(e) => handleStartBoxDrag(box, 'move', e)}
+                    style={{
+                      left: `${(box.xMm / sheetMmW) * 100}%`,
+                      top: `${(box.yMm / sheetMmH) * 100}%`,
+                      width: `${(box.wMm / sheetMmW) * 100}%`,
+                      height: `${(box.hMm / sheetMmH) * 100}%`,
+                    }}
+                    title="Drag to move box · Drag handles to resize"
+                    className={`absolute cursor-move touch-none group ${
+                      isSelected || isDraggingThis
+                        ? 'ring-1 ring-[#06b6d4]'
+                        : 'hover:ring-1 hover:ring-[#2563eb]/60'
+                    }`}
+                  >
+                    {/* 8 resize handles (shown cleanly when selected, hovered, or resizing) */}
+                    {(
+                      [
+                        { h: 'nw', cls: '-top-1 -left-1 cursor-nwse-resize' },
+                        { h: 'n', cls: '-top-1 left-1/2 -translate-x-1/2 cursor-ns-resize' },
+                        { h: 'ne', cls: '-top-1 -right-1 cursor-nesw-resize' },
+                        { h: 'e', cls: 'top-1/2 -right-1 -translate-y-1/2 cursor-ew-resize' },
+                        { h: 'se', cls: '-bottom-1 -right-1 cursor-nwse-resize' },
+                        { h: 's', cls: '-bottom-1 left-1/2 -translate-x-1/2 cursor-ns-resize' },
+                        { h: 'sw', cls: '-bottom-1 -left-1 cursor-nesw-resize' },
+                        { h: 'w', cls: 'top-1/2 -left-1 -translate-y-1/2 cursor-ew-resize' },
+                      ] as const
+                    ).map(({ h, cls }) => (
+                      <div
+                        key={h}
+                        onPointerDown={(e) => handleStartBoxDrag(box, h, e)}
+                        className={`absolute w-2.5 h-2.5 bg-white border border-[#2563eb] rounded-[1px] shadow-xs touch-none ${cls} ${
+                          isSelected || isDraggingThis ? 'opacity-100' : 'opacity-0 group-hover:opacity-100'
+                        }`}
+                      />
+                    ))}
+                  </div>
+                );
+              })}
+            </div>
+
+            {/* Temporary imaginary alignment guides — visible ONLY while moving or resizing a box */}
+            {activeDraggingBox && (
+              <div className="pointer-events-none absolute inset-0">
+                {/* Page center guides */}
+                <div className="absolute top-0 bottom-0 left-1/2 border-l border-dashed border-[#06b6d4]/40" />
+                <div className="absolute left-0 right-0 top-1/2 border-t border-dashed border-[#06b6d4]/40" />
+
+                {/* Active snapped guide lines (turns crisp solid cyan when aligned to center or another box) */}
+                {activeBoxDrag?.snapX !== null && activeBoxDrag?.snapX !== undefined && (
+                  <div
+                    style={{ left: `${(activeBoxDrag.snapX / sheetMmW) * 100}%` }}
+                    className="absolute top-0 bottom-0 w-px bg-[#06b6d4]"
+                  />
+                )}
+                {activeBoxDrag?.snapY !== null && activeBoxDrag?.snapY !== undefined && (
+                  <div
+                    style={{ top: `${(activeBoxDrag.snapY / sheetMmH) * 100}%` }}
+                    className="absolute left-0 right-0 h-px bg-[#06b6d4]"
+                  />
+                )}
+
+                {/* Active box edge imaginary lines spanning the sheet */}
+                <div
+                  style={{ left: `${(activeDraggingBox.xMm / sheetMmW) * 100}%` }}
+                  className="absolute top-0 bottom-0 border-l border-dashed border-[#2563eb]/65"
+                />
+                <div
+                  style={{ left: `${((activeDraggingBox.xMm + activeDraggingBox.wMm) / sheetMmW) * 100}%` }}
+                  className="absolute top-0 bottom-0 border-l border-dashed border-[#2563eb]/65"
+                />
+                <div
+                  style={{ top: `${(activeDraggingBox.yMm / sheetMmH) * 100}%` }}
+                  className="absolute left-0 right-0 border-t border-dashed border-[#2563eb]/65"
+                />
+                <div
+                  style={{ top: `${((activeDraggingBox.yMm + activeDraggingBox.hMm) / sheetMmH) * 100}%` }}
+                  className="absolute left-0 right-0 border-t border-dashed border-[#2563eb]/65"
+                />
+
+                {/* Temporary position & size readout badge */}
+                <div className="absolute bottom-2 left-1/2 -translate-x-1/2 px-2 py-[2px] rounded-[2px] bg-[#1c1c1c]/90 border border-[#4a4a4a] text-[#f2f2f2] text-[10px] tabular-nums whitespace-nowrap shadow">
+                  X: {activeDraggingBox.xMm.toFixed(1)} · Y: {activeDraggingBox.yMm.toFixed(1)} · {activeDraggingBox.wMm.toFixed(1)} × {activeDraggingBox.hMm.toFixed(1)} mm
+                </div>
+              </div>
+            )}
           </div>
         </div>
       </main>

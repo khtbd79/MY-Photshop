@@ -1,8 +1,8 @@
 import type { DimensionUnit, PaperPreset, PhotoPreset } from '../types';
 
 export const PAPER_PRESETS: PaperPreset[] = [
+  { id: '4r', name: '4×6 in / 4R (102 × 152 mm)', widthMm: 101.6, heightMm: 152.4 },
   { id: 'a4', name: 'A4 (210 × 297 mm)', widthMm: 210, heightMm: 297 },
-  { id: '4r', name: '4R (102 × 152 mm / 4×6 in)', widthMm: 101.6, heightMm: 152.4 },
   { id: '5r', name: '5R (127 × 178 mm / 5×7 in)', widthMm: 127, heightMm: 177.8 },
   { id: 'letter', name: 'Letter (216 × 279 mm)', widthMm: 215.9, heightMm: 279.4 },
   { id: '6r', name: '6R (152 × 203 mm / 6×8 in)', widthMm: 152.4, heightMm: 203.2 },
@@ -10,6 +10,7 @@ export const PAPER_PRESETS: PaperPreset[] = [
 ];
 
 export const PHOTO_PRESETS: PhotoPreset[] = [
+  { id: 'passport-bd-40x50', name: 'Passport (40 × 50 mm)', category: 'passport', width: 40, height: 50, unit: 'mm', dpi: 300 },
   { id: 'passport-bd-45x55', name: 'Passport (45 × 55 mm)', category: 'passport', width: 45, height: 55, unit: 'mm', dpi: 300 },
   { id: 'passport-intl-35x45', name: 'International / UK / EU (35 × 45 mm)', category: 'passport', width: 35, height: 45, unit: 'mm', dpi: 300 },
   { id: 'passport-us-2x2', name: 'US Passport / Visa (2 × 2 in)', category: 'passport', width: 50.8, height: 50.8, unit: 'mm', dpi: 300 },
