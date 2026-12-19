@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   DEFAULT_ADJUSTMENTS,
   DEFAULT_APP_SETTINGS,
@@ -26,11 +26,11 @@ import { ResizeModal } from './components/ResizeModal';
 import { FillModal, type FillOptions } from './components/FillModal';
 import { RotateModal } from './components/RotateModal';
 import { AdjustmentModal } from './components/AdjustmentModal';
+import { FilterModal } from './components/FilterModal';
 import { DocumentTabsBar } from './components/DocumentTabsBar';
 import { CloseConfirmModal } from './components/CloseConfirmModal';
 import { PassportMaker } from './passport-maker/PassportMaker';
-import { BackgroundEditor } from './background-editor/BackgroundEditor';
-import { SignatureStudio } from './signature/SignatureStudio';
+import { HighPassStudio } from './highpass-studio/HighPassStudio';
 import { PrintModal } from './printing/PrintModal';
 import { SettingsModal } from './settings/SettingsModal';
 import {
@@ -52,11 +52,13 @@ import {
   applyAutoColorBalance,
   applyAutoContrastStretch,
   applyCmykGamutProof,
+  areAdjustmentsNeutral,
   computeAutoBrightness,
   desaturateImageData,
   invertImageData,
 } from './image-engine/filters';
 import type { AdjustmentDialogKind } from './image-engine/adjustments';
+import type { FilterDialogKind } from './image-engine/proFilters';
 import { exportCanvasToBlob, saveBlobToDisk } from './image-engine/exportUtils';
 
 const SETTINGS_KEY = 'my-photoshop-settings-v1';
@@ -170,6 +172,7 @@ export default function App() {
   const [showRotateModal, setShowRotateModal] = useState(false);
   const [showSettingsModal, setShowSettingsModal] = useState(false);
   const [activeAdjustmentDialog, setActiveAdjustmentDialog] = useState<AdjustmentDialogKind | null>(null);
+  const [activeFilterDialog, setActiveFilterDialog] = useState<FilterDialogKind | null>(null);
   const [previewImage, setPreviewImage] = useState<ImageData | null>(null);
   const [clipboardImage, setClipboardImage] = useState<ImageData | null>(null);
   const [clipboardOverlay, setClipboardOverlay] = useState<CanvasOverlay | null>(null);
@@ -200,6 +203,13 @@ export default function App() {
     if (statusTimerRef.current) window.clearTimeout(statusTimerRef.current);
     statusTimerRef.current = window.setTimeout(() => setStatusMessage(null), 3500);
   }, []);
+
+  const studioSourceImage = useMemo(() => {
+    if (!baseImage) return null;
+    return areAdjustmentsNeutral(adjustments)
+      ? baseImage
+      : applyAdjustmentsToImageData(baseImage, adjustments);
+  }, [baseImage, adjustments]);
 
   const fitToScreen = useCallback((w: number, h: number) => {
     const availW = Math.max(300, window.innerWidth - 72 - 276 - 64);
@@ -299,6 +309,7 @@ export default function App() {
     setSelectedOverlayId(null);
     setCropRect(null);
     setActiveAdjustmentDialog(null);
+    setActiveFilterDialog(null);
     setPreviewImage(null);
     setActiveTool('move');
     setStudioMode('editor');
@@ -323,6 +334,7 @@ export default function App() {
     setSelectedOverlayId(null);
     setCropRect(null);
     setActiveAdjustmentDialog(null);
+    setActiveFilterDialog(null);
     setPreviewImage(null);
     setActiveTool('move');
   }, []);
@@ -526,8 +538,8 @@ export default function App() {
   }, [history, historyIndex, notify]);
 
   const handleSelectTool = (tool: ToolId) => {
-    if (tool === 'background') {
-      setStudioMode('background');
+    if (tool === 'highpass') {
+      setStudioMode('highpass');
       return;
     }
     if (!baseImage) return;
@@ -997,6 +1009,13 @@ export default function App() {
         notify('Desaturated image');
         return;
       }
+      if ((e.ctrlKey || e.metaKey) && e.shiftKey && !e.altKey && e.key.toLowerCase() === 'a' && baseImage) {
+        e.preventDefault();
+        setStudioMode('editor');
+        setActiveAdjustmentDialog(null);
+        setActiveFilterDialog('cameraRaw');
+        return;
+      }
       if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'l' && baseImage) {
         e.preventDefault();
         setStudioMode('editor');
@@ -1187,12 +1206,14 @@ export default function App() {
         onOpenAdjustment={(kind) => {
           if (!baseImage) return;
           setStudioMode('editor');
+          setActiveFilterDialog(null);
           setActiveAdjustmentDialog(kind);
         }}
-        onApplyFilter={(kind) => {
-          if (kind === 'grayscale') setAdjustments((prev) => ({ ...prev, grayscale: !prev.grayscale }));
-          else if (kind === 'sepia') setAdjustments((prev) => ({ ...prev, sepia: !prev.sepia }));
-          else setAdjustments((prev) => ({ ...prev, bwEnabled: !prev.bwEnabled }));
+        onOpenFilter={(kind) => {
+          if (!baseImage) return;
+          setStudioMode('editor');
+          setActiveAdjustmentDialog(null);
+          setActiveFilterDialog(kind);
         }}
         onToggleTheme={() =>
           setSettings((prev) => ({ ...prev, theme: prev.theme === 'dark' ? 'light' : 'dark' }))
@@ -1225,7 +1246,8 @@ export default function App() {
               onCloseTab={handleRequestCloseDocument}
             />
             <CanvasViewport
-              baseImage={previewImage || baseImage}
+              baseImage={baseImage}
+              previewImage={previewImage}
               adjustments={adjustments}
               overlays={overlays}
               selectedOverlayId={selectedOverlayId}
@@ -1332,7 +1354,7 @@ export default function App() {
 
       {studioMode === 'passport' && (
         <PassportMaker
-          sourceImage={baseImage ? applyAdjustmentsToImageData(baseImage, adjustments) : null}
+          sourceImage={studioSourceImage}
           defaultDpi={settings.defaultDpi}
           defaultPaperId={settings.defaultPaperId}
           defaultPresetId={settings.defaultPassportPresetId}
@@ -1344,25 +1366,12 @@ export default function App() {
         />
       )}
 
-      {studioMode === 'background' && (
-        <BackgroundEditor
-          sourceImage={baseImage ? applyAdjustmentsToImageData(baseImage, adjustments) : null}
+      {studioMode === 'highpass' && (
+        <HighPassStudio
+          sourceImage={studioSourceImage}
           fileName={fileName}
           onApplyToEditor={handleApplyStudioResult}
           onExportCanvas={(canvas, defaultName) => setExportPayload({ canvas, name: defaultName })}
-          onNotify={notify}
-        />
-      )}
-
-      {studioMode === 'signature' && (
-        <SignatureStudio
-          sourceImage={baseImage ? applyAdjustmentsToImageData(baseImage, adjustments) : null}
-          defaultDpi={settings.defaultDpi}
-          onApplyToEditor={handleApplyStudioResult}
-          onExportCanvas={(canvas, defaultName) => setExportPayload({ canvas, name: defaultName })}
-          onPrintSheet={(canvas, widthMm, heightMm, landscape) =>
-            setPrintPayload({ canvas, dpi: settings.defaultDpi, paperMm: { widthMm, heightMm, landscape } })
-          }
           onNotify={notify}
         />
       )}
@@ -1441,6 +1450,26 @@ export default function App() {
           onClose={() => {
             setPreviewImage(null);
             setActiveAdjustmentDialog(null);
+          }}
+        />
+      )}
+
+      {activeFilterDialog && baseImage && (
+        <FilterModal
+          key={activeFilterDialog}
+          kind={activeFilterDialog}
+          sourceImage={baseImage}
+          onPreview={setPreviewImage}
+          onApply={(result, label) => {
+            setBaseImage(result);
+            setPreviewImage(null);
+            setActiveFilterDialog(null);
+            pushSnapshot(label, result, dpi, adjustments, overlays);
+            notify(`Applied ${label}`);
+          }}
+          onClose={() => {
+            setPreviewImage(null);
+            setActiveFilterDialog(null);
           }}
         />
       )}

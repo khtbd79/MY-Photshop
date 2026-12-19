@@ -1,4 +1,4 @@
-export type StudioMode = 'editor' | 'passport' | 'background' | 'signature';
+export type StudioMode = 'editor' | 'passport' | 'highpass';
 
 export type ToolId =
   | 'move'
@@ -12,7 +12,7 @@ export type ToolId =
   | 'text'
   | 'shape'
   | 'colorPicker'
-  | 'background';
+  | 'highpass';
 
 export type ImageFormat = 'image/jpeg' | 'image/png' | 'application/pdf';
 
@@ -138,7 +138,7 @@ export interface PaperPreset {
 export interface PhotoPreset {
   id: string;
   name: string;
-  category: 'passport' | 'nid' | 'visa' | 'signature' | 'custom';
+  category: 'passport' | 'nid' | 'visa' | 'custom';
   width: number;
   height: number;
   unit: DimensionUnit;

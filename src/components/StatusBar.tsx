@@ -40,10 +40,8 @@ export const StatusBar: React.FC<StatusBarProps> = ({
     studioMode === 'editor'
       ? LEFT_TOOLS.find((t) => t.id === activeTool)?.label || 'Move'
       : studioMode === 'passport'
-      ? 'Passport Photo Maker'
-      : studioMode === 'background'
-      ? 'Background Editor'
-      : 'Signature & Document Tools';
+      ? 'Passport photo'
+      : 'High Pass Photo';
 
   const wMm = hasImage ? fromPixels(width, 'mm', dpi) : 0;
   const hMm = hasImage ? fromPixels(height, 'mm', dpi) : 0;

@@ -11,7 +11,7 @@ import {
   Type,
   Shapes,
   Pipette,
-  Layers,
+  Sparkles,
 } from 'lucide-react';
 import type { ToolId } from '../types';
 import { LEFT_TOOLS } from '../tools/toolMeta';
@@ -34,7 +34,7 @@ const TOOL_ICONS: Record<ToolId, React.ComponentType<{ className?: string }>> = 
   text: Type,
   shape: Shapes,
   colorPicker: Pipette,
-  background: Layers,
+  highpass: Sparkles,
 };
 
 export const LeftToolPanel: React.FC<LeftToolPanelProps> = ({ activeTool, hasImage, onSelectTool }) => {
@@ -46,7 +46,7 @@ export const LeftToolPanel: React.FC<LeftToolPanelProps> = ({ activeTool, hasIma
       {LEFT_TOOLS.map((tool) => {
         const Icon = TOOL_ICONS[tool.id];
         const isActive = activeTool === tool.id && tool.actionType === 'mode';
-        const isDisabled = !hasImage && tool.id !== 'background';
+        const isDisabled = !hasImage && tool.id !== 'highpass';
 
         return (
           <button

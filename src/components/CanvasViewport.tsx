@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState, useCallback } from 'react';
-import { FolderOpen, FilePlus2, CreditCard, PenTool, Check, X } from 'lucide-react';
+import { FolderOpen, FilePlus2, CreditCard, Check, X } from 'lucide-react';
 import type {
   BrushSettings,
   CanvasOverlay,
@@ -16,9 +16,11 @@ import { applyAdjustmentsToImageData, areAdjustmentsNeutral } from '../image-eng
 import { drawOverlaysToContext } from '../image-engine/canvasRenderer';
 import { rgbToHex } from '../image-engine/background';
 import { GuidesOverlay, RulerBar, RulerCorner } from './RulersAndGuides';
+import { createPreviewProxy } from '../image-engine/previewProxy';
 
 interface CanvasViewportProps {
   baseImage: ImageData | null;
+  previewImage?: ImageData | null;
   adjustments: ImageAdjustments;
   overlays: CanvasOverlay[];
   selectedOverlayId: string | null;
@@ -57,6 +59,7 @@ type DragHandle = 'nw' | 'n' | 'ne' | 'e' | 'se' | 's' | 'sw' | 'w' | 'move';
 
 export const CanvasViewport: React.FC<CanvasViewportProps> = ({
   baseImage,
+  previewImage,
   adjustments,
   overlays,
   selectedOverlayId,
@@ -93,6 +96,9 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
   const containerRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const strokeCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const proxyCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const baseProxyRef = useRef<{ src: ImageData; proxy: ImageData } | null>(null);
+  const fullResTimerRef = useRef<number | null>(null);
   const isSpacePressedRef = useRef(false);
 
   const [isDraggingFile, setIsDraggingFile] = useState(false);
@@ -282,20 +288,35 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
     };
   }, []);
 
-  // Re-render adjusted base image + overlays onto display canvas (rAF-coalesced for smooth 60fps dragging)
+  // Re-render display canvas: 60fps proxy during active slider drags, crisp full-res on idle
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas || !baseImage) return;
 
-    const rafId = window.requestAnimationFrame(() => {
-      const target = areAdjustmentsNeutral(adjustments)
-        ? baseImage
-        : applyAdjustmentsToImageData(baseImage, adjustments);
+    if (fullResTimerRef.current) {
+      window.clearTimeout(fullResTimerRef.current);
+      fullResTimerRef.current = null;
+    }
 
-      if (canvas.width !== target.width) canvas.width = target.width;
-      if (canvas.height !== target.height) canvas.height = target.height;
+    const drawFrame = (img: ImageData) => {
+      if (canvas.width !== baseImage.width) canvas.width = baseImage.width;
+      if (canvas.height !== baseImage.height) canvas.height = baseImage.height;
       const ctx = canvas.getContext('2d')!;
-      ctx.putImageData(target, 0, 0);
+
+      if (img.width === baseImage.width && img.height === baseImage.height) {
+        ctx.putImageData(img, 0, 0);
+      } else {
+        if (!proxyCanvasRef.current) {
+          proxyCanvasRef.current = document.createElement('canvas');
+        }
+        const pc = proxyCanvasRef.current;
+        if (pc.width !== img.width) pc.width = img.width;
+        if (pc.height !== img.height) pc.height = img.height;
+        pc.getContext('2d')!.putImageData(img, 0, 0);
+        ctx.imageSmoothingEnabled = true;
+        ctx.imageSmoothingQuality = 'low';
+        ctx.drawImage(pc, 0, 0, canvas.width, canvas.height);
+      }
 
       const allOverlays = draftShape ? [...overlays, draftShape] : overlays;
       if (allOverlays.length > 0) {
@@ -326,10 +347,45 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
           ctx.restore();
         }
       }
+    };
+
+    const rafId = window.requestAnimationFrame(() => {
+      const neutral = areAdjustmentsNeutral(adjustments);
+
+      // If an interactive dialog provides a preview image (proxy or full-res), render it directly
+      if (previewImage) {
+        drawFrame(neutral ? previewImage : applyAdjustmentsToImageData(previewImage, adjustments));
+        return;
+      }
+
+      if (neutral) {
+        drawFrame(baseImage);
+        return;
+      }
+
+      // High-res image + active RightPanel adjustment sliders → fast proxy immediately, full-res after 150ms idle
+      const isLarge = Math.max(baseImage.width, baseImage.height) > 840;
+      if (isLarge) {
+        if (!baseProxyRef.current || baseProxyRef.current.src !== baseImage) {
+          baseProxyRef.current = { src: baseImage, proxy: createPreviewProxy(baseImage, 840) };
+        }
+        drawFrame(applyAdjustmentsToImageData(baseProxyRef.current.proxy, adjustments));
+        fullResTimerRef.current = window.setTimeout(() => {
+          drawFrame(applyAdjustmentsToImageData(baseImage, adjustments));
+        }, 150);
+      } else {
+        drawFrame(applyAdjustmentsToImageData(baseImage, adjustments));
+      }
     });
 
-    return () => window.cancelAnimationFrame(rafId);
-  }, [baseImage, adjustments, overlays, selectedOverlayId, zoom, draftShape]);
+    return () => {
+      window.cancelAnimationFrame(rafId);
+      if (fullResTimerRef.current) {
+        window.clearTimeout(fullResTimerRef.current);
+        fullResTimerRef.current = null;
+      }
+    };
+  }, [baseImage, previewImage, adjustments, overlays, selectedOverlayId, zoom, draftShape]);
 
   const clientToImage = useCallback(
     (clientX: number, clientY: number) => {
@@ -841,18 +897,11 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
               <CreditCard className="w-3.5 h-3.5" />
               Passport Photo Maker
             </button>
-            <button
-              onClick={() => onJumpMode('signature')}
-              className="flex items-center gap-1.5 hover:text-blue-600 dark:hover:text-blue-400 transition-colors cursor-pointer"
-            >
-              <PenTool className="w-3.5 h-3.5" />
-              Signature & Document Tools
-            </button>
           </div>
         </div>
       ) : (
         <div
-          className="relative shadow-2xl"
+          className="relative shadow-2xl shrink-0 flex-none"
           style={{
             transform: `translate(${pan.x}px, ${pan.y}px)`,
             width: baseImage.width * zoom,

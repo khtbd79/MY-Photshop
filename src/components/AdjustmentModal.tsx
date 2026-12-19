@@ -29,6 +29,7 @@ import {
   type ToneChannel,
   type ToneRange,
 } from '../image-engine/adjustments';
+import { createPreviewProxy } from '../image-engine/previewProxy';
 
 interface AdjustmentModalProps {
   kind: AdjustmentDialogKind;
@@ -172,39 +173,40 @@ export const AdjustmentModal: React.FC<AdjustmentModalProps> = ({
   };
 
   const histChannel: ToneChannel = kind === 'levels' ? levels.channel : kind === 'curves' ? curves.channel : 'rgb';
-  const histogram = useMemo(() => computeHistogram(sourceImage, histChannel), [sourceImage, histChannel]);
+  const previewSource = useMemo(() => createPreviewProxy(sourceImage, 840), [sourceImage]);
+  const histogram = useMemo(() => computeHistogram(previewSource, histChannel), [previewSource, histChannel]);
 
-  const computeResult = (): ImageData => {
+  const computeResult = (img: ImageData): ImageData => {
     switch (kind) {
       case 'brightnessContrast':
-        return applyBrightnessContrast(sourceImage, bc);
+        return applyBrightnessContrast(img, bc);
       case 'levels':
-        return applyLevels(sourceImage, levels);
+        return applyLevels(img, levels);
       case 'curves':
-        return applyCurves(sourceImage, curves);
+        return applyCurves(img, curves);
       case 'hueSaturation':
-        return applyHueSaturation(sourceImage, hs);
+        return applyHueSaturation(img, hs);
       case 'colorBalance':
-        return applyColorBalance(sourceImage, cb);
+        return applyColorBalance(img, cb);
       case 'blackWhite':
-        return applyBlackWhite(sourceImage, bw);
+        return applyBlackWhite(img, bw);
       case 'selectiveColor':
-        return applySelectiveColor(sourceImage, sc);
+        return applySelectiveColor(img, sc);
     }
   };
 
-  // Push live preview to main canvas using rAF for smooth, zero-stutter dragging
+  // Push live preview to main canvas using rAF + preview proxy for smooth 60fps dragging
   useEffect(() => {
     if (!previewEnabled) {
       onPreview(null);
       return;
     }
     const rafId = window.requestAnimationFrame(() => {
-      onPreview(computeResult());
+      onPreview(computeResult(previewSource));
     });
     return () => window.cancelAnimationFrame(rafId);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [bc, levels, curves, hs, cb, bw, sc, previewEnabled]);
+  }, [bc, levels, curves, hs, cb, bw, sc, previewEnabled, previewSource]);
 
   // Clear preview on unmount
   useEffect(() => {
@@ -707,7 +709,7 @@ export const AdjustmentModal: React.FC<AdjustmentModalProps> = ({
               <button
                 type="button"
                 onClick={() => {
-                  const finalImg = computeResult();
+                  const finalImg = computeResult(sourceImage);
                   onPreview(null);
                   onApply(finalImg, DIALOG_TITLES[kind]);
                 }}
@@ -1066,7 +1068,7 @@ export const AdjustmentModal: React.FC<AdjustmentModalProps> = ({
           <button
             type="button"
             onClick={() => {
-              const finalImg = computeResult();
+              const finalImg = computeResult(sourceImage);
               onPreview(null);
               onApply(finalImg, DIALOG_TITLES[kind]);
             }}

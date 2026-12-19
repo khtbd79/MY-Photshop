@@ -16,6 +16,7 @@ import {
 } from 'lucide-react';
 import type { StudioMode, ToolId } from '../types';
 import type { AdjustmentDialogKind } from '../image-engine/adjustments';
+import type { FilterDialogKind } from '../image-engine/proFilters';
 
 export type ColorMode = 'rgb' | 'cmyk';
 
@@ -57,7 +58,7 @@ interface TopToolbarProps {
   onFlipV: () => void;
   onFlattenOverlays: () => void;
   onOpenAdjustment: (kind: AdjustmentDialogKind) => void;
-  onApplyFilter: (kind: 'grayscale' | 'sepia' | 'bw') => void;
+  onOpenFilter: (kind: FilterDialogKind) => void;
   showRulers: boolean;
   hasGuides: boolean;
   onToggleRulers: () => void;
@@ -77,9 +78,8 @@ interface MenuEntry {
 
 const STUDIO_MODES: Array<{ id: StudioMode; label: string }> = [
   { id: 'editor', label: 'Editor' },
-  { id: 'passport', label: 'Passport' },
-  { id: 'background', label: 'Background' },
-  { id: 'signature', label: 'Signature' },
+  { id: 'passport', label: 'Passport photo' },
+  { id: 'highpass', label: 'High Pass Photo' },
 ];
 
 export const TopToolbar: React.FC<TopToolbarProps> = ({
@@ -120,7 +120,7 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
   onFlipV,
   onFlattenOverlays,
   onOpenAdjustment,
-  onApplyFilter,
+  onOpenFilter,
   showRulers,
   hasGuides,
   onToggleRulers,
@@ -170,7 +170,6 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
         { label: 'Revert', shortcut: 'F12', disabled: !hasImage, onClick: onRevert },
         { separator: true },
         { label: 'Passport Photo Maker', onClick: () => onChangeMode('passport') },
-        { label: 'Signature Studio', onClick: () => onChangeMode('signature') },
         { separator: true },
         { label: 'Print...', shortcut: 'Ctrl+P', disabled: !hasImage && studioMode === 'editor', onClick: onPrint },
       ],
@@ -239,23 +238,28 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
       ],
     },
     {
-      id: 'layer',
-      label: 'Layer',
-      items: [
-        { label: 'Add Text', shortcut: 'T', disabled: !hasImage, onClick: () => onSelectTool('text') },
-        { label: 'Add Shape', shortcut: 'U', disabled: !hasImage, onClick: () => onSelectTool('shape') },
-        { separator: true },
-        { label: 'Background Editor...', onClick: () => onChangeMode('background') },
-        { label: 'Flatten Text & Shapes', disabled: !hasImage || !hasOverlays, onClick: onFlattenOverlays },
-      ],
-    },
-    {
       id: 'filter',
       label: 'Filter',
       items: [
-        { label: 'Grayscale', disabled: !hasImage, onClick: () => onApplyFilter('grayscale') },
-        { label: 'Sepia Tone', disabled: !hasImage, onClick: () => onApplyFilter('sepia') },
-        { label: 'Black & White', disabled: !hasImage, onClick: () => onApplyFilter('bw') },
+        { label: 'Camera Raw Filter...', shortcut: 'Shift+Ctrl+A', disabled: !hasImage, onClick: () => onOpenFilter('cameraRaw') },
+        { separator: true },
+        {
+          label: 'Blur',
+          children: [
+            { label: 'Gaussian Blur...', disabled: !hasImage, onClick: () => onOpenFilter('gaussianBlur') },
+            { label: 'Box Blur...', disabled: !hasImage, onClick: () => onOpenFilter('boxBlur') },
+            { label: 'Surface Blur...', disabled: !hasImage, onClick: () => onOpenFilter('surfaceBlur') },
+          ],
+        },
+        {
+          label: 'Other',
+          children: [
+            { label: 'High Pass...', disabled: !hasImage, onClick: () => onOpenFilter('highPass') },
+            { label: 'Minimum...', disabled: !hasImage, onClick: () => onOpenFilter('minimum') },
+            { label: 'Maximum...', disabled: !hasImage, onClick: () => onOpenFilter('maximum') },
+            { label: 'Offset...', disabled: !hasImage, onClick: () => onOpenFilter('offset') },
+          ],
+        },
       ],
     },
     {
@@ -278,9 +282,8 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
       label: 'Window',
       items: [
         { label: 'Photo Editor', onClick: () => onChangeMode('editor') },
-        { label: 'Passport Photo Maker', onClick: () => onChangeMode('passport') },
-        { label: 'Background Editor', onClick: () => onChangeMode('background') },
-        { label: 'Signature & Document Tools', onClick: () => onChangeMode('signature') },
+        { label: 'Passport photo', onClick: () => onChangeMode('passport') },
+        { label: 'High Pass Photo', onClick: () => onChangeMode('highpass') },
         { separator: true },
         { label: 'Settings...', onClick: onOpenSettings },
       ],

@@ -75,6 +75,7 @@ input[type="range"].studio-slider {
   background: transparent;
   outline: none;
   cursor: pointer;
+  touch-action: none;
 }
 
 input[type="range"].studio-slider:focus-visible {
@@ -110,12 +111,12 @@ input[type="range"].studio-slider::-webkit-slider-thumb {
   background-size: 14px 14px;
   background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='14' viewBox='0 0 14 14'%3E%3Cpolygon points='7,0.6 12.8,6.2 12.8,13.2 1.2,13.2 1.2,6.2' fill='%23f4f4f4' stroke='%232e2e2e' stroke-width='1.1' stroke-linejoin='miter'/%3E%3C/svg%3E");
   cursor: pointer;
-  transition: none;
+  will-change: transform;
 }
 
 input[type="range"].studio-slider:hover::-webkit-slider-thumb,
 input[type="range"].studio-slider:active::-webkit-slider-thumb {
-  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='14' viewBox='0 0 14 14'%3E%3Cpolygon points='7,0.6 12.8,6.2 12.8,13.2 1.2,13.2 1.2,6.2' fill='%23ffffff' stroke='%23000000' stroke-width='1.1' stroke-linejoin='miter'/%3E%3C/svg%3E");
+  filter: brightness(1.08);
 }
 
 .dark input[type="range"].studio-slider::-webkit-slider-thumb {
@@ -124,7 +125,7 @@ input[type="range"].studio-slider:active::-webkit-slider-thumb {
 
 .dark input[type="range"].studio-slider:hover::-webkit-slider-thumb,
 .dark input[type="range"].studio-slider:active::-webkit-slider-thumb {
-  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='14' viewBox='0 0 14 14'%3E%3Cpolygon points='7,0.6 12.8,6.2 12.8,13.2 1.2,13.2 1.2,6.2' fill='%23ffffff' stroke='%23000000' stroke-width='1.1' stroke-linejoin='miter'/%3E%3C/svg%3E");
+  filter: brightness(1.12);
 }
 
 input[type="range"].studio-slider::-moz-range-track {

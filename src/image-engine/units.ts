@@ -21,9 +21,6 @@ export const PHOTO_PRESETS: PhotoPreset[] = [
   { id: 'nid-card', name: 'NID Card Size (85.6 × 54 mm)', category: 'nid', width: 85.6, height: 54, unit: 'mm', dpi: 300 },
   { id: 'visa-india-51x51', name: 'India Visa (51 × 51 mm)', category: 'visa', width: 51, height: 51, unit: 'mm', dpi: 300 },
   { id: 'visa-schengen-35x45', name: 'Schengen Visa (35 × 45 mm)', category: 'visa', width: 35, height: 45, unit: 'mm', dpi: 300 },
-  { id: 'sig-300x80', name: 'Online Signature (300 × 80 px)', category: 'signature', width: 300, height: 80, unit: 'px', dpi: 300 },
-  { id: 'sig-40x15', name: 'Print Signature (40 × 15 mm)', category: 'signature', width: 40, height: 15, unit: 'mm', dpi: 300 },
-  { id: 'sig-300x100', name: 'Bank / Form Signature (300 × 100 px)', category: 'signature', width: 300, height: 100, unit: 'px', dpi: 300 },
 ];
 
 export const BG_SWATCH_PRESETS = [
