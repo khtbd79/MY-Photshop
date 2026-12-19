@@ -1,0 +1,210 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@layer base {
+  :root {
+    --font-sans: "Source Sans 3", "Adobe Clean", "Segoe UI", Tahoma, Arial, sans-serif;
+    --font-mono: "Source Sans 3", "Segoe UI", Tahoma, Arial, sans-serif;
+    --font-code: "Cascadia Mono", "Consolas", ui-monospace, monospace;
+  }
+
+  html,
+  body,
+  #root {
+    height: 100%;
+    margin: 0;
+    padding: 0;
+    overflow: hidden;
+    font-family: var(--font-sans);
+    font-size: 13px;
+    font-weight: 400;
+    letter-spacing: 0.004em;
+    font-variant-numeric: tabular-nums;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    text-rendering: optimizeLegibility;
+  }
+
+  button,
+  input,
+  select,
+  textarea {
+    font-family: var(--font-sans);
+  }
+
+  code,
+  pre {
+    font-family: var(--font-code);
+  }
+
+  input[type="number"] {
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+.studio-checkerboard {
+  background-color: #d4d6da;
+  background-image:
+    linear-gradient(45deg, #b8bbc2 25%, transparent 25%),
+    linear-gradient(-45deg, #b8bbc2 25%, transparent 25%),
+    linear-gradient(45deg, transparent 75%, #b8bbc2 75%),
+    linear-gradient(-45deg, transparent 75%, #b8bbc2 75%);
+  background-size: 16px 16px;
+  background-position: 0 0, 0 8px, 8px -8px, -8px 0;
+}
+
+.dark .studio-checkerboard {
+  background-color: #26292e;
+  background-image:
+    linear-gradient(45deg, #32363d 25%, transparent 25%),
+    linear-gradient(-45deg, #32363d 25%, transparent 25%),
+    linear-gradient(45deg, transparent 75%, #32363d 75%),
+    linear-gradient(-45deg, transparent 75%, #32363d 75%);
+  background-size: 16px 16px;
+  background-position: 0 0, 0 8px, 8px -8px, -8px 0;
+}
+
+/* Photoshop CC style precision arrow sliders */
+input[type="range"].studio-slider {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 100%;
+  height: 22px;
+  margin: 0;
+  padding: 0;
+  background: transparent;
+  outline: none;
+  cursor: pointer;
+}
+
+input[type="range"].studio-slider:focus-visible {
+  outline: 1px solid #2563eb;
+  outline-offset: 1px;
+}
+
+input[type="range"].studio-slider::-webkit-slider-runnable-track {
+  width: 100%;
+  height: 5px;
+  border-radius: 1px;
+  background: var(--slider-track-bg, linear-gradient(to right, #bdbdbd, #e5e5e5));
+  border: 1px solid #8c8c8c;
+  box-sizing: border-box;
+}
+
+.dark input[type="range"].studio-slider::-webkit-slider-runnable-track {
+  background: var(--slider-track-bg, linear-gradient(to right, #232323, #6e6e6e));
+  border: 1px solid #141414;
+}
+
+input[type="range"].studio-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 14px;
+  height: 14px;
+  margin-top: 4px;
+  border: none;
+  border-radius: 0;
+  background-color: transparent;
+  background-repeat: no-repeat;
+  background-position: center top;
+  background-size: 14px 14px;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='14' viewBox='0 0 14 14'%3E%3Cpolygon points='7,0.6 12.8,6.2 12.8,13.2 1.2,13.2 1.2,6.2' fill='%23f4f4f4' stroke='%232e2e2e' stroke-width='1.1' stroke-linejoin='miter'/%3E%3C/svg%3E");
+  cursor: pointer;
+  transition: none;
+}
+
+input[type="range"].studio-slider:hover::-webkit-slider-thumb,
+input[type="range"].studio-slider:active::-webkit-slider-thumb {
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='14' viewBox='0 0 14 14'%3E%3Cpolygon points='7,0.6 12.8,6.2 12.8,13.2 1.2,13.2 1.2,6.2' fill='%23ffffff' stroke='%23000000' stroke-width='1.1' stroke-linejoin='miter'/%3E%3C/svg%3E");
+}
+
+.dark input[type="range"].studio-slider::-webkit-slider-thumb {
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='14' viewBox='0 0 14 14'%3E%3Cpolygon points='7,0.6 12.8,6.2 12.8,13.2 1.2,13.2 1.2,6.2' fill='%23e8e8e8' stroke='%23111111' stroke-width='1.1' stroke-linejoin='miter'/%3E%3C/svg%3E");
+}
+
+.dark input[type="range"].studio-slider:hover::-webkit-slider-thumb,
+.dark input[type="range"].studio-slider:active::-webkit-slider-thumb {
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='14' viewBox='0 0 14 14'%3E%3Cpolygon points='7,0.6 12.8,6.2 12.8,13.2 1.2,13.2 1.2,6.2' fill='%23ffffff' stroke='%23000000' stroke-width='1.1' stroke-linejoin='miter'/%3E%3C/svg%3E");
+}
+
+input[type="range"].studio-slider::-moz-range-track {
+  width: 100%;
+  height: 5px;
+  border-radius: 1px;
+  background: var(--slider-track-bg, linear-gradient(to right, #bdbdbd, #e5e5e5));
+  border: 1px solid #8c8c8c;
+  box-sizing: border-box;
+}
+
+.dark input[type="range"].studio-slider::-moz-range-track {
+  background: var(--slider-track-bg, linear-gradient(to right, #232323, #6e6e6e));
+  border: 1px solid #141414;
+}
+
+input[type="range"].studio-slider::-moz-range-thumb {
+  width: 14px;
+  height: 14px;
+  border: none;
+  border-radius: 0;
+  background-color: transparent;
+  background-repeat: no-repeat;
+  background-position: center top;
+  background-size: 14px 14px;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='14' viewBox='0 0 14 14'%3E%3Cpolygon points='7,0.6 12.8,6.2 12.8,13.2 1.2,13.2 1.2,6.2' fill='%23f4f4f4' stroke='%232e2e2e' stroke-width='1.1' stroke-linejoin='miter'/%3E%3C/svg%3E");
+  transform: translateY(6px);
+  cursor: pointer;
+  transition: none;
+}
+
+.dark input[type="range"].studio-slider::-moz-range-thumb {
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='14' viewBox='0 0 14 14'%3E%3Cpolygon points='7,0.6 12.8,6.2 12.8,13.2 1.2,13.2 1.2,6.2' fill='%23e8e8e8' stroke='%23111111' stroke-width='1.1' stroke-linejoin='miter'/%3E%3C/svg%3E");
+}
+
+/* Compact desktop scrollbars */
+.studio-scroll::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+
+.studio-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.studio-scroll::-webkit-scrollbar-thumb {
+  background: rgba(100, 116, 139, 0.35);
+  border-radius: 9999px;
+}
+
+.studio-scroll::-webkit-scrollbar-thumb:hover {
+  background: rgba(100, 116, 139, 0.55);
+}
+
+/* Print stylesheet so browser printing outputs only the prepared print sheet */
+@media print {
+  body * {
+    visibility: hidden !important;
+  }
+
+  #print-sheet-output,
+  #print-sheet-output * {
+    visibility: visible !important;
+  }
+
+  #print-sheet-output {
+    position: fixed !important;
+    inset: 0 !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    display: flex !important;
+    align-items: center !important;
+    justify-content: center !important;
+    background: #ffffff !important;
+  }
+
+  #print-sheet-output img {
+    max-width: 100vw !important;
+    max-height: 100vh !important;
+    object-fit: contain !important;
+    display: block !important;
+  }
+}

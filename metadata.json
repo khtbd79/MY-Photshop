@@ -1,0 +1,6 @@
+{
+  "name": "MY PHOTOSHOP",
+  "description": "Offline professional photo editing software with Passport Photo Maker, Background Editor, Signature Tools, and high-DPI printing.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
