@@ -41,7 +41,9 @@ export const StatusBar: React.FC<StatusBarProps> = ({
       ? LEFT_TOOLS.find((t) => t.id === activeTool)?.label || 'Move'
       : studioMode === 'passport'
       ? 'Passport photo'
-      : 'High Pass Photo';
+      : studioMode === 'highpass'
+      ? 'High Pass Photo'
+      : 'Camera Raw';
 
   const wMm = hasImage ? fromPixels(width, 'mm', dpi) : 0;
   const hMm = hasImage ? fromPixels(height, 'mm', dpi) : 0;

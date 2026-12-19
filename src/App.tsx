@@ -31,6 +31,7 @@ import { DocumentTabsBar } from './components/DocumentTabsBar';
 import { CloseConfirmModal } from './components/CloseConfirmModal';
 import { PassportMaker } from './passport-maker/PassportMaker';
 import { HighPassStudio } from './highpass-studio/HighPassStudio';
+import { CameraRawStudio } from './cameraraw-studio/CameraRawStudio';
 import { PrintModal } from './printing/PrintModal';
 import { SettingsModal } from './settings/SettingsModal';
 import {
@@ -1368,6 +1369,16 @@ export default function App() {
 
       {studioMode === 'highpass' && (
         <HighPassStudio
+          sourceImage={studioSourceImage}
+          fileName={fileName}
+          onApplyToEditor={handleApplyStudioResult}
+          onExportCanvas={(canvas, defaultName) => setExportPayload({ canvas, name: defaultName })}
+          onNotify={notify}
+        />
+      )}
+
+      {studioMode === 'cameraraw' && (
+        <CameraRawStudio
           sourceImage={studioSourceImage}
           fileName={fileName}
           onApplyToEditor={handleApplyStudioResult}
