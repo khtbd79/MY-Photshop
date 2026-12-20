@@ -32,6 +32,7 @@ import { CloseConfirmModal } from './components/CloseConfirmModal';
 import { PassportMaker } from './passport-maker/PassportMaker';
 import { HighPassStudio } from './highpass-studio/HighPassStudio';
 import { CameraRawStudio } from './cameraraw-studio/CameraRawStudio';
+import { AiBackgroundStudio } from './ai-studio/AiBackgroundStudio';
 import { PrintModal } from './printing/PrintModal';
 import { SettingsModal } from './settings/SettingsModal';
 import {
@@ -726,6 +727,20 @@ export default function App() {
     notify(`${label} applied to Editor`);
   };
 
+  const handleSendResultToPassport = (result: ImageData) => {
+    if (!originalImage) {
+      loadDocumentFromImageData(result, 'ai-passport.png', 'image/png', dpi);
+    } else {
+      setBaseImage(cloneImageData(result));
+      setAdjustments({ ...DEFAULT_ADJUSTMENTS });
+      setOverlays([]);
+      setSelectedOverlayId(null);
+      pushSnapshot('AI Background', result, dpi, DEFAULT_ADJUSTMENTS, []);
+    }
+    setStudioMode('passport');
+    notify('Sent photo to Passport photo maker');
+  };
+
   // Write copied ImageData to OS clipboard when allowed (best-effort)
   const writeImageDataToSystemClipboard = useCallback(async (img: ImageData) => {
     try {
@@ -1382,6 +1397,17 @@ export default function App() {
           sourceImage={studioSourceImage}
           fileName={fileName}
           onApplyToEditor={handleApplyStudioResult}
+          onExportCanvas={(canvas, defaultName) => setExportPayload({ canvas, name: defaultName })}
+          onNotify={notify}
+        />
+      )}
+
+      {studioMode === 'ai' && (
+        <AiBackgroundStudio
+          sourceImage={studioSourceImage}
+          fileName={fileName}
+          onApplyToEditor={handleApplyStudioResult}
+          onSendToPassport={handleSendResultToPassport}
           onExportCanvas={(canvas, defaultName) => setExportPayload({ canvas, name: defaultName })}
           onNotify={notify}
         />

@@ -43,7 +43,9 @@ export const StatusBar: React.FC<StatusBarProps> = ({
       ? 'Passport photo'
       : studioMode === 'highpass'
       ? 'High Pass Photo'
-      : 'Camera Raw';
+      : studioMode === 'cameraraw'
+      ? 'Camera Raw'
+      : 'AI OPTION';
 
   const wMm = hasImage ? fromPixels(width, 'mm', dpi) : 0;
   const hMm = hasImage ? fromPixels(height, 'mm', dpi) : 0;

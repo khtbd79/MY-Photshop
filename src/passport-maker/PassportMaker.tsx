@@ -224,22 +224,27 @@ export const PassportMaker: React.FC<PassportMakerProps> = ({
       5
     );
   });
-  const [selectedBoxId, setSelectedBoxId] = useState<string | null>(null);
+  const [selectedBoxIds, setSelectedBoxIds] = useState<string[]>([]);
   const [hasCustomLayout, setHasCustomLayout] = useState(false);
   const [activeBoxDrag, setActiveBoxDrag] = useState<{
-    id: string;
+    ids: string[];
     handle: BoxHandle;
     snapX: number | null;
     snapY: number | null;
   } | null>(null);
   const boxDragRef = useRef<{
-    id: string;
+    anchorId: string;
+    ids: string[];
     handle: BoxHandle;
     startClientX: number;
     startClientY: number;
-    origBox: SheetBox;
+    origBoxes: SheetBox[];
+    groupBounds: { minX: number; minY: number; maxX: number; maxY: number };
     rectW: number;
     rectH: number;
+    moved: boolean;
+    toggleDeselectId: string | null;
+    collapseToId: string | null;
   } | null>(null);
   const lastGridSigRef = useRef<string>('');
 
@@ -278,14 +283,14 @@ export const PassportMaker: React.FC<PassportMakerProps> = ({
       lastGridSigRef.current = gridSignature;
       setSheetBoxes(buildGridBoxes(sheetMmW, sheetMmH, photoMmW, photoMmH, copies, gapMm, marginMm));
       setHasCustomLayout(false);
-      setSelectedBoxId(null);
+      setSelectedBoxIds([]);
     }
   }, [gridSignature, sheetMmW, sheetMmH, photoMmW, photoMmH, copies, gapMm, marginMm]);
 
   const handleResetLayout = () => {
     setSheetBoxes(buildGridBoxes(sheetMmW, sheetMmH, photoMmW, photoMmH, copies, gapMm, marginMm));
     setHasCustomLayout(false);
-    setSelectedBoxId(null);
+    setSelectedBoxIds([]);
   };
 
   const applyPreset = (p: LayoutPreset) => {
@@ -299,7 +304,7 @@ export const PassportMaker: React.FC<PassportMakerProps> = ({
     setLandscape(Boolean(p.landscape));
     setGapMm(p.gapMm ?? 8);
     setHasCustomLayout(false);
-    setSelectedBoxId(null);
+    setSelectedBoxIds([]);
   };
 
   const handleSelectPreset = (id: string) => {
@@ -533,28 +538,133 @@ export const PassportMaker: React.FC<PassportMakerProps> = ({
   const maxRows = Math.max(1, Math.floor((sheetMmH - marginMm * 2 + gapMm) / (photoMmH + gapMm)));
   const maxFit = maxPerRow * maxRows;
 
-  // Keep ref in sync for smooth window pointer dragging without nesting state setters
+  // Keep refs in sync for smooth window pointer dragging & keyboard shortcuts
   const sheetBoxesRef = useRef<SheetBox[]>(sheetBoxes);
   sheetBoxesRef.current = sheetBoxes;
+  const selectedIdsRef = useRef<string[]>(selectedBoxIds);
+  selectedIdsRef.current = selectedBoxIds;
 
-  // Individual box move + 8-handle resize with temporary smart alignment guides
+  // Keyboard shortcuts: Ctrl+A (select all), Escape (clear), Arrows (nudge selected boxes)
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      const isInput =
+        target &&
+        (target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          (target.tagName === 'INPUT' &&
+            !['checkbox', 'radio', 'button', 'range'].includes((target as HTMLInputElement).type)));
+      if (isInput) return;
+
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'a') {
+        e.preventDefault();
+        setSelectedBoxIds(sheetBoxesRef.current.map((b) => b.id));
+        return;
+      }
+      if (e.key === 'Escape') {
+        setSelectedBoxIds([]);
+        return;
+      }
+
+      const sel = selectedIdsRef.current;
+      if (sel.length === 0) return;
+
+      let stepX = 0;
+      let stepY = 0;
+      const step = e.shiftKey ? 2 : 0.5;
+      if (e.key === 'ArrowLeft') stepX = -step;
+      else if (e.key === 'ArrowRight') stepX = step;
+      else if (e.key === 'ArrowUp') stepY = -step;
+      else if (e.key === 'ArrowDown') stepY = step;
+      else return;
+
+      e.preventDefault();
+      const selSet = new Set(sel);
+      const selected = sheetBoxesRef.current.filter((b) => selSet.has(b.id));
+      if (selected.length === 0) return;
+
+      const minX = Math.min(...selected.map((b) => b.xMm));
+      const minY = Math.min(...selected.map((b) => b.yMm));
+      const maxX = Math.max(...selected.map((b) => b.xMm + b.wMm));
+      const maxY = Math.max(...selected.map((b) => b.yMm + b.hMm));
+
+      const clampedDx = Math.max(-minX, Math.min(sheetMmW - maxX, stepX));
+      const clampedDy = Math.max(-minY, Math.min(sheetMmH - maxY, stepY));
+      if (clampedDx === 0 && clampedDy === 0) return;
+
+      setSheetBoxes((curr) =>
+        curr.map((b) =>
+          selSet.has(b.id)
+            ? {
+                ...b,
+                xMm: Number((b.xMm + clampedDx).toFixed(2)),
+                yMm: Number((b.yMm + clampedDy).toFixed(2)),
+              }
+            : b
+        )
+      );
+      setHasCustomLayout(true);
+    };
+
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [sheetMmW, sheetMmH]);
+
+  // Single or Shift+Multi-Select box move + proportional 8-handle resize with temporary alignment guides
   const handleStartBoxDrag = (box: SheetBox, handle: BoxHandle, e: React.PointerEvent) => {
     if (e.button !== 0 || !sheetFrameRef.current) return;
     e.preventDefault();
     e.stopPropagation();
     const rect = sheetFrameRef.current.getBoundingClientRect();
     if (rect.width <= 0 || rect.height <= 0) return;
-    setSelectedBoxId(box.id);
+
+    const currentSelected = selectedIdsRef.current;
+    const isAlreadySelected = currentSelected.includes(box.id);
+    let nextIds: string[];
+    let toggleDeselectId: string | null = null;
+    let collapseToId: string | null = null;
+
+    if (e.shiftKey) {
+      if (isAlreadySelected) {
+        // Keep in selection during drag; if user just clicks without dragging, deselect it on pointerup
+        nextIds = currentSelected;
+        if (handle === 'move') toggleDeselectId = box.id;
+      } else {
+        nextIds = [...currentSelected, box.id];
+      }
+    } else if (isAlreadySelected && currentSelected.length > 1) {
+      // Keep multi-selection intact so user can move or resize the selected group
+      nextIds = currentSelected;
+      if (handle === 'move') collapseToId = box.id;
+    } else {
+      nextIds = [box.id];
+    }
+
+    setSelectedBoxIds(nextIds);
+    const idSet = new Set(nextIds);
+    const origBoxes = sheetBoxesRef.current.filter((b) => idSet.has(b.id)).map((b) => ({ ...b }));
+    const groupBounds = {
+      minX: Math.min(...origBoxes.map((b) => b.xMm)),
+      minY: Math.min(...origBoxes.map((b) => b.yMm)),
+      maxX: Math.max(...origBoxes.map((b) => b.xMm + b.wMm)),
+      maxY: Math.max(...origBoxes.map((b) => b.yMm + b.hMm)),
+    };
+
     boxDragRef.current = {
-      id: box.id,
+      anchorId: box.id,
+      ids: nextIds,
       handle,
       startClientX: e.clientX,
       startClientY: e.clientY,
-      origBox: { ...box },
+      origBoxes,
+      groupBounds,
       rectW: rect.width,
       rectH: rect.height,
+      moved: false,
+      toggleDeselectId,
+      collapseToId,
     };
-    setActiveBoxDrag({ id: box.id, handle, snapX: null, snapY: null });
+    setActiveBoxDrag({ ids: nextIds, handle, snapX: null, snapY: null });
 
     const SNAP_TOL = 1.6;
     const MIN_SIZE = 10;
@@ -562,86 +672,130 @@ export const PassportMaker: React.FC<PassportMakerProps> = ({
     const onMove = (ev: PointerEvent) => {
       const st = boxDragRef.current;
       if (!st) return;
-      const dxMm = ((ev.clientX - st.startClientX) / st.rectW) * sheetMmW;
-      const dyMm = ((ev.clientY - st.startClientY) / st.rectH) * sheetMmH;
-      const ob = st.origBox;
-      let { xMm, yMm, wMm, hMm } = ob;
+      const dxPx = ev.clientX - st.startClientX;
+      const dyPx = ev.clientY - st.startClientY;
+      if (!st.moved && Math.hypot(dxPx, dyPx) < 2) return;
+      st.moved = true;
+
+      const dxMm = (dxPx / st.rectW) * sheetMmW;
+      const dyMm = (dyPx / st.rectH) * sheetMmH;
+      const gb = st.groupBounds;
+      const gw = gb.maxX - gb.minX;
+      const gh = gb.maxY - gb.minY;
+      const idSetLocal = new Set(st.ids);
+
       let snapX: number | null = null;
       let snapY: number | null = null;
 
-      // Candidate snap lines: page center + edges & centers of every other box
+      // Candidate snap lines: page center + edges & centers of every UNSELECTED box
       const xTargets: number[] = [sheetMmW / 2];
       const yTargets: number[] = [sheetMmH / 2];
       for (const other of sheetBoxesRef.current) {
-        if (other.id === st.id) continue;
+        if (idSetLocal.has(other.id)) continue;
         xTargets.push(other.xMm, other.xMm + other.wMm / 2, other.xMm + other.wMm);
         yTargets.push(other.yMm, other.yMm + other.hMm / 2, other.yMm + other.hMm);
       }
 
       if (st.handle === 'move') {
-        xMm = Math.max(0, Math.min(sheetMmW - wMm, ob.xMm + dxMm));
-        yMm = Math.max(0, Math.min(sheetMmH - hMm, ob.yMm + dyMm));
+        let nextMinX = Math.max(0, Math.min(sheetMmW - gw, gb.minX + dxMm));
+        let nextMinY = Math.max(0, Math.min(sheetMmH - gh, gb.minY + dyMm));
 
-        // Snap left, center, or right edge to closest target
         for (const t of xTargets) {
-          if (Math.abs(xMm - t) < SNAP_TOL) { xMm = t; snapX = t; break; }
-          if (Math.abs(xMm + wMm / 2 - t) < SNAP_TOL) { xMm = t - wMm / 2; snapX = t; break; }
-          if (Math.abs(xMm + wMm - t) < SNAP_TOL) { xMm = t - wMm; snapX = t; break; }
+          if (Math.abs(nextMinX - t) < SNAP_TOL) { nextMinX = t; snapX = t; break; }
+          if (Math.abs(nextMinX + gw / 2 - t) < SNAP_TOL) { nextMinX = t - gw / 2; snapX = t; break; }
+          if (Math.abs(nextMinX + gw - t) < SNAP_TOL) { nextMinX = t - gw; snapX = t; break; }
         }
         for (const t of yTargets) {
-          if (Math.abs(yMm - t) < SNAP_TOL) { yMm = t; snapY = t; break; }
-          if (Math.abs(yMm + hMm / 2 - t) < SNAP_TOL) { yMm = t - hMm / 2; snapY = t; break; }
-          if (Math.abs(yMm + hMm - t) < SNAP_TOL) { yMm = t - hMm; snapY = t; break; }
+          if (Math.abs(nextMinY - t) < SNAP_TOL) { nextMinY = t; snapY = t; break; }
+          if (Math.abs(nextMinY + gh / 2 - t) < SNAP_TOL) { nextMinY = t - gh / 2; snapY = t; break; }
+          if (Math.abs(nextMinY + gh - t) < SNAP_TOL) { nextMinY = t - gh; snapY = t; break; }
         }
-        xMm = Math.max(0, Math.min(sheetMmW - wMm, xMm));
-        yMm = Math.max(0, Math.min(sheetMmH - hMm, yMm));
+        nextMinX = Math.max(0, Math.min(sheetMmW - gw, nextMinX));
+        nextMinY = Math.max(0, Math.min(sheetMmH - gh, nextMinY));
+
+        const appliedDx = nextMinX - gb.minX;
+        const appliedDy = nextMinY - gb.minY;
+        const nextMap = new Map<string, SheetBox>();
+        for (const ob of st.origBoxes) {
+          nextMap.set(ob.id, {
+            id: ob.id,
+            xMm: Number((ob.xMm + appliedDx).toFixed(2)),
+            yMm: Number((ob.yMm + appliedDy).toFixed(2)),
+            wMm: ob.wMm,
+            hMm: ob.hMm,
+          });
+        }
+        setSheetBoxes((curr) => curr.map((b) => nextMap.get(b.id) || b));
       } else {
         const h = st.handle;
+        let newMinX = gb.minX;
+        let newMaxX = gb.maxX;
+        let newMinY = gb.minY;
+        let newMaxY = gb.maxY;
+
+        // Compute minimum allowed group width/height so no individual box shrinks below MIN_SIZE
+        const minOrigW = Math.min(...st.origBoxes.map((b) => b.wMm));
+        const minOrigH = Math.min(...st.origBoxes.map((b) => b.hMm));
+        const minGroupW = gw * (MIN_SIZE / Math.max(MIN_SIZE, minOrigW));
+        const minGroupH = gh * (MIN_SIZE / Math.max(MIN_SIZE, minOrigH));
+
         if (h.includes('e')) {
-          let right = Math.max(ob.xMm + MIN_SIZE, Math.min(sheetMmW, ob.xMm + ob.wMm + dxMm));
+          let right = Math.max(gb.minX + minGroupW, Math.min(sheetMmW, gb.maxX + dxMm));
           for (const t of xTargets) {
-            if (Math.abs(right - t) < SNAP_TOL && t > ob.xMm + MIN_SIZE) { right = t; snapX = t; break; }
+            if (Math.abs(right - t) < SNAP_TOL && t > gb.minX + minGroupW) { right = t; snapX = t; break; }
           }
-          wMm = right - ob.xMm;
+          newMaxX = right;
         }
         if (h.includes('w')) {
-          let left = Math.max(0, Math.min(ob.xMm + ob.wMm - MIN_SIZE, ob.xMm + dxMm));
+          let left = Math.max(0, Math.min(gb.maxX - minGroupW, gb.minX + dxMm));
           for (const t of xTargets) {
-            if (Math.abs(left - t) < SNAP_TOL && t < ob.xMm + ob.wMm - MIN_SIZE) { left = t; snapX = t; break; }
+            if (Math.abs(left - t) < SNAP_TOL && t < gb.maxX - minGroupW) { left = t; snapX = t; break; }
           }
-          wMm = ob.xMm + ob.wMm - left;
-          xMm = left;
+          newMinX = left;
         }
         if (h.includes('s')) {
-          let bottom = Math.max(ob.yMm + MIN_SIZE, Math.min(sheetMmH, ob.yMm + ob.hMm + dyMm));
+          let bottom = Math.max(gb.minY + minGroupH, Math.min(sheetMmH, gb.maxY + dyMm));
           for (const t of yTargets) {
-            if (Math.abs(bottom - t) < SNAP_TOL && t > ob.yMm + MIN_SIZE) { bottom = t; snapY = t; break; }
+            if (Math.abs(bottom - t) < SNAP_TOL && t > gb.minY + minGroupH) { bottom = t; snapY = t; break; }
           }
-          hMm = bottom - ob.yMm;
+          newMaxY = bottom;
         }
         if (h.includes('n')) {
-          let top = Math.max(0, Math.min(ob.yMm + ob.hMm - MIN_SIZE, ob.yMm + dyMm));
+          let top = Math.max(0, Math.min(gb.maxY - minGroupH, gb.minY + dyMm));
           for (const t of yTargets) {
-            if (Math.abs(top - t) < SNAP_TOL && t < ob.yMm + ob.hMm - MIN_SIZE) { top = t; snapY = t; break; }
+            if (Math.abs(top - t) < SNAP_TOL && t < gb.maxY - minGroupH) { top = t; snapY = t; break; }
           }
-          hMm = ob.yMm + ob.hMm - top;
-          yMm = top;
+          newMinY = top;
         }
+
+        const scaleX = gw > 0 ? (newMaxX - newMinX) / gw : 1;
+        const scaleY = gh > 0 ? (newMaxY - newMinY) / gh : 1;
+        const nextMap = new Map<string, SheetBox>();
+        for (const ob of st.origBoxes) {
+          nextMap.set(ob.id, {
+            id: ob.id,
+            xMm: Number((newMinX + (ob.xMm - gb.minX) * scaleX).toFixed(2)),
+            yMm: Number((newMinY + (ob.yMm - gb.minY) * scaleY).toFixed(2)),
+            wMm: Number(Math.max(MIN_SIZE, ob.wMm * scaleX).toFixed(2)),
+            hMm: Number(Math.max(MIN_SIZE, ob.hMm * scaleY).toFixed(2)),
+          });
+        }
+        setSheetBoxes((curr) => curr.map((b) => nextMap.get(b.id) || b));
       }
 
-      const nextBox: SheetBox = {
-        id: st.id,
-        xMm: Number(xMm.toFixed(2)),
-        yMm: Number(yMm.toFixed(2)),
-        wMm: Number(wMm.toFixed(2)),
-        hMm: Number(hMm.toFixed(2)),
-      };
-      setSheetBoxes((curr) => curr.map((b) => (b.id === st.id ? nextBox : b)));
-      setActiveBoxDrag({ id: st.id, handle: st.handle, snapX, snapY });
+      setActiveBoxDrag({ ids: st.ids, handle: st.handle, snapX, snapY });
       setHasCustomLayout(true);
     };
 
     const onUp = () => {
+      const st = boxDragRef.current;
+      if (st && !st.moved) {
+        if (st.toggleDeselectId) {
+          setSelectedBoxIds((prev) => prev.filter((id) => id !== st.toggleDeselectId));
+        } else if (st.collapseToId) {
+          setSelectedBoxIds([st.collapseToId]);
+        }
+      }
       boxDragRef.current = null;
       setActiveBoxDrag(null);
       window.removeEventListener('pointermove', onMove);
@@ -654,7 +808,30 @@ export const PassportMaker: React.FC<PassportMakerProps> = ({
     window.addEventListener('pointercancel', onUp);
   };
 
-  const activeDraggingBox = activeBoxDrag ? sheetBoxes.find((b) => b.id === activeBoxDrag.id) || null : null;
+  const selectedBoxSet = new Set(selectedBoxIds);
+  const selectedBoxes = sheetBoxes.filter((b) => selectedBoxSet.has(b.id));
+  const groupBounds = selectedBoxes.length > 0
+    ? {
+        minX: Math.min(...selectedBoxes.map((b) => b.xMm)),
+        minY: Math.min(...selectedBoxes.map((b) => b.yMm)),
+        maxX: Math.max(...selectedBoxes.map((b) => b.xMm + b.wMm)),
+        maxY: Math.max(...selectedBoxes.map((b) => b.yMm + b.hMm)),
+      }
+    : null;
+  const activeDragBounds = activeBoxDrag
+    ? (() => {
+        const set = new Set(activeBoxDrag.ids);
+        const list = sheetBoxes.filter((b) => set.has(b.id));
+        if (list.length === 0) return null;
+        return {
+          count: list.length,
+          minX: Math.min(...list.map((b) => b.xMm)),
+          minY: Math.min(...list.map((b) => b.yMm)),
+          maxX: Math.max(...list.map((b) => b.xMm + b.wMm)),
+          maxY: Math.max(...list.map((b) => b.yMm + b.hMm)),
+        };
+      })()
+    : null;
 
   return (
     <div className="flex flex-1 min-h-0 overflow-hidden bg-slate-200 dark:bg-[#141518]">
@@ -1098,11 +1275,12 @@ export const PassportMaker: React.FC<PassportMakerProps> = ({
           </div>
         </div>
 
-        {/* Print Sheet Preview (Move & resize each box individually with temporary smart guide lines) */}
+        {/* Print Sheet Preview (Move & resize single or Shift+multi-selected boxes with smart guide lines) */}
         <div className="flex flex-col items-center gap-2.5 min-w-0">
           <div className="flex items-center gap-3 text-xs font-medium text-slate-700 dark:text-zinc-300">
             <span>
               Sheet Preview · {sheetMmW} × {sheetMmH} mm · {sheetBoxes.length} of {copies} placed
+              {selectedBoxIds.length > 1 ? ` · ${selectedBoxIds.length} selected` : ''}
             </span>
             {hasCustomLayout && (
               <button
@@ -1116,7 +1294,9 @@ export const PassportMaker: React.FC<PassportMakerProps> = ({
           </div>
           <div
             ref={sheetFrameRef}
-            onPointerDown={() => setSelectedBoxId(null)}
+            onPointerDown={(e) => {
+              if (!e.shiftKey) setSelectedBoxIds([]);
+            }}
             className="relative bg-white shadow-2xl border border-slate-300 dark:border-zinc-700 rounded overflow-hidden select-none"
           >
             <canvas
@@ -1127,8 +1307,8 @@ export const PassportMaker: React.FC<PassportMakerProps> = ({
             {/* Per-box interactive move & 8-handle resize layer */}
             <div className="absolute inset-0">
               {sheetBoxes.map((box) => {
-                const isSelected = selectedBoxId === box.id;
-                const isDraggingThis = activeBoxDrag?.id === box.id;
+                const isSelected = selectedBoxSet.has(box.id);
+                const isDraggingThis = Boolean(activeBoxDrag?.ids.includes(box.id));
                 return (
                   <div
                     key={box.id}
@@ -1139,7 +1319,7 @@ export const PassportMaker: React.FC<PassportMakerProps> = ({
                       width: `${(box.wMm / sheetMmW) * 100}%`,
                       height: `${(box.hMm / sheetMmH) * 100}%`,
                     }}
-                    title="Drag to move box · Drag handles to resize"
+                    title="Drag to move · Shift+click to multi-select · Drag handles to resize"
                     className={`absolute cursor-move touch-none group ${
                       isSelected || isDraggingThis
                         ? 'ring-1 ring-[#06b6d4]'
@@ -1170,10 +1350,23 @@ export const PassportMaker: React.FC<PassportMakerProps> = ({
                   </div>
                 );
               })}
+
+              {/* Subtle dashed bounding box around multi-selected group */}
+              {selectedBoxes.length > 1 && groupBounds && (
+                <div
+                  style={{
+                    left: `${(groupBounds.minX / sheetMmW) * 100}%`,
+                    top: `${(groupBounds.minY / sheetMmH) * 100}%`,
+                    width: `${((groupBounds.maxX - groupBounds.minX) / sheetMmW) * 100}%`,
+                    height: `${((groupBounds.maxY - groupBounds.minY) / sheetMmH) * 100}%`,
+                  }}
+                  className="pointer-events-none absolute border border-dashed border-[#06b6d4]"
+                />
+              )}
             </div>
 
-            {/* Temporary imaginary alignment guides — visible ONLY while moving or resizing a box */}
-            {activeDraggingBox && (
+            {/* Temporary imaginary alignment guides — visible ONLY while moving or resizing box(es) */}
+            {activeDragBounds && (
               <div className="pointer-events-none absolute inset-0">
                 {/* Page center guides */}
                 <div className="absolute top-0 bottom-0 left-1/2 border-l border-dashed border-[#06b6d4]/40" />
@@ -1193,27 +1386,28 @@ export const PassportMaker: React.FC<PassportMakerProps> = ({
                   />
                 )}
 
-                {/* Active box edge imaginary lines spanning the sheet */}
+                {/* Active group/box edge imaginary lines spanning the sheet */}
                 <div
-                  style={{ left: `${(activeDraggingBox.xMm / sheetMmW) * 100}%` }}
+                  style={{ left: `${(activeDragBounds.minX / sheetMmW) * 100}%` }}
                   className="absolute top-0 bottom-0 border-l border-dashed border-[#2563eb]/65"
                 />
                 <div
-                  style={{ left: `${((activeDraggingBox.xMm + activeDraggingBox.wMm) / sheetMmW) * 100}%` }}
+                  style={{ left: `${(activeDragBounds.maxX / sheetMmW) * 100}%` }}
                   className="absolute top-0 bottom-0 border-l border-dashed border-[#2563eb]/65"
                 />
                 <div
-                  style={{ top: `${(activeDraggingBox.yMm / sheetMmH) * 100}%` }}
+                  style={{ top: `${(activeDragBounds.minY / sheetMmH) * 100}%` }}
                   className="absolute left-0 right-0 border-t border-dashed border-[#2563eb]/65"
                 />
                 <div
-                  style={{ top: `${((activeDraggingBox.yMm + activeDraggingBox.hMm) / sheetMmH) * 100}%` }}
+                  style={{ top: `${(activeDragBounds.maxY / sheetMmH) * 100}%` }}
                   className="absolute left-0 right-0 border-t border-dashed border-[#2563eb]/65"
                 />
 
                 {/* Temporary position & size readout badge */}
                 <div className="absolute bottom-2 left-1/2 -translate-x-1/2 px-2 py-[2px] rounded-[2px] bg-[#1c1c1c]/90 border border-[#4a4a4a] text-[#f2f2f2] text-[10px] tabular-nums whitespace-nowrap shadow">
-                  X: {activeDraggingBox.xMm.toFixed(1)} · Y: {activeDraggingBox.yMm.toFixed(1)} · {activeDraggingBox.wMm.toFixed(1)} × {activeDraggingBox.hMm.toFixed(1)} mm
+                  {activeDragBounds.count > 1 ? `${activeDragBounds.count} boxes · ` : ''}
+                  X: {activeDragBounds.minX.toFixed(1)} · Y: {activeDragBounds.minY.toFixed(1)} · {(activeDragBounds.maxX - activeDragBounds.minX).toFixed(1)} × {(activeDragBounds.maxY - activeDragBounds.minY).toFixed(1)} mm
                 </div>
               </div>
             )}
