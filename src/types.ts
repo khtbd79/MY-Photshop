@@ -11,8 +11,7 @@ export type ToolId =
   | 'eraser'
   | 'text'
   | 'shape'
-  | 'colorPicker'
-  | 'highpass';
+  | 'colorPicker';
 
 export type ImageFormat = 'image/jpeg' | 'image/png' | 'application/pdf';
 

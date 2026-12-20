@@ -540,10 +540,6 @@ export default function App() {
   }, [history, historyIndex, notify]);
 
   const handleSelectTool = (tool: ToolId) => {
-    if (tool === 'highpass') {
-      setStudioMode('highpass');
-      return;
-    }
     if (!baseImage) return;
 
     if (tool === 'resize') {

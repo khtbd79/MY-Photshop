@@ -79,7 +79,6 @@ interface MenuEntry {
 const STUDIO_MODES: Array<{ id: StudioMode; label: string }> = [
   { id: 'editor', label: 'Editor' },
   { id: 'passport', label: 'Passport photo' },
-  { id: 'highpass', label: 'High Pass Photo' },
   { id: 'cameraraw', label: 'Camera Raw' },
   { id: 'ai', label: 'AI OPTION' },
 ];

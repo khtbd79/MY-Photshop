@@ -20,7 +20,6 @@ export const LEFT_TOOLS: ToolMeta[] = [
   { id: 'text', label: 'Text', shortcut: 'T', actionType: 'mode', description: 'Click canvas to place editable text' },
   { id: 'shape', label: 'Shape', shortcut: 'U', actionType: 'mode', description: 'Drag to draw rectangle, circle, or line' },
   { id: 'colorPicker', label: 'Picker', shortcut: 'I', actionType: 'mode', description: 'Sample pixel color from the image' },
-  { id: 'highpass', label: 'High Pass', actionType: 'studio', description: 'Open High Pass Photo retouch & sharpen studio' },
 ];
 
 export const SYSTEM_FONTS: string[] = [

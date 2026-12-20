@@ -14,17 +14,19 @@
 export type AiModelQuality = 'rmbg-1.4' | 'birefnet' | 'modnet' | 'isnet';
 
 export interface AiRefineParams {
-  feather: number;       // 0 to 6 px (default 0 preserves razor-sharp neural edges)
-  expand: number;        // -4 to +4 px (negative trims edge halo, positive expands)
-  matteClean: number;    // 0 to 40 (clips ghostly background haze & solidifies interior)
-  decontaminate: number; // 0 to 100 % (local-background unmixing + blue/green halo removal)
+  feather: number;          // 0 to 6 px (default 0 preserves razor-sharp neural edges)
+  expand: number;           // -4 to +4 px (negative trims edge halo, positive expands)
+  matteClean: number;       // 0 to 40 (clips ghostly background haze & solidifies interior)
+  decontaminate: number;    // 0 to 100 % (local-background unmixing + blue/green halo removal)
+  protectInterior: boolean; // Keeps enclosed interior colors solid (logos, white letters, shirts, eyes)
 }
 
 export const DEFAULT_AI_REFINE: AiRefineParams = {
   feather: 0.0,
   expand: 0,
-  matteClean: 18,
-  decontaminate: 90,
+  matteClean: 12,
+  decontaminate: 85,
+  protectInterior: true,
 };
 
 export interface AiProgressInfo {
@@ -150,6 +152,141 @@ async function getHfModelBundle(
   return bundle;
 }
 
+const modelRepoMap: Record<'rmbg-1.4' | 'birefnet' | 'modnet', { repoId: string; inputKey: string }> = {
+  'rmbg-1.4': { repoId: 'briaai/RMBG-1.4', inputKey: 'input' },
+  birefnet: { repoId: 'onnx-community/BiRefNet-ONNX', inputKey: 'input_image' },
+  modnet: { repoId: 'onnx-community/MODNet', inputKey: 'input' },
+};
+
+/**
+ * Checks whether the selected model is already warm in memory for near-instant removal.
+ */
+export function isAiModelWarm(model: AiModelQuality): boolean {
+  return model !== 'isnet' && hfModelCache.has(model);
+}
+
+/**
+ * Silently pre-warms the AI model in the background so customer cutouts run with zero download wait.
+ */
+export async function preloadAiModel(
+  model: AiModelQuality,
+  onStatus?: (state: 'warming' | 'ready' | 'idle') => void
+): Promise<void> {
+  if (model === 'isnet') {
+    onStatus?.('idle');
+    return;
+  }
+  if (hfModelCache.has(model)) {
+    onStatus?.('ready');
+    return;
+  }
+  try {
+    onStatus?.('warming');
+    const { repoId, inputKey } = modelRepoMap[model];
+    await getHfModelBundle(model, repoId, inputKey);
+    onStatus?.('ready');
+  } catch {
+    onStatus?.('idle');
+  }
+}
+
+/**
+ * Yields back to the browser paint loop briefly so UI stays responsive on low-spec shop PCs.
+ */
+function yieldToBrowser(): Promise<void> {
+  return new Promise((resolve) => {
+    window.requestAnimationFrame(() => window.setTimeout(resolve, 0));
+  });
+}
+
+/**
+ * Creates a fast, downscaled (<= 1024px) illumination-normalized copy of the image ONLY for AI analysis.
+ * Automatically lifts dim/shadowy photos and tames blown highlights so hair, clothes, and paper edges
+ * separate cleanly in any lighting condition while keeping 100% untouched original pixels in the output!
+ */
+function createAiNormalizedCanvas(source: ImageData, maxDim = 1024): HTMLCanvasElement {
+  const { width, height } = source;
+  const scale = Math.min(1, maxDim / Math.max(width, height));
+  const tw = Math.max(64, Math.round(width * scale));
+  const th = Math.max(64, Math.round(height * scale));
+
+  // Put full source on temp canvas and draw smoothly to target analysis size
+  const srcCanvas = document.createElement('canvas');
+  srcCanvas.width = width;
+  srcCanvas.height = height;
+  srcCanvas.getContext('2d')!.putImageData(source, 0, 0);
+
+  const dstCanvas = document.createElement('canvas');
+  dstCanvas.width = tw;
+  dstCanvas.height = th;
+  const dctx = dstCanvas.getContext('2d')!;
+  dctx.fillStyle = '#FFFFFF';
+  dctx.fillRect(0, 0, tw, th);
+  dctx.imageSmoothingEnabled = true;
+  dctx.imageSmoothingQuality = 'high';
+  dctx.drawImage(srcCanvas, 0, 0, tw, th);
+
+  // Measure luminance distribution (5th, 50th, 95th percentile)
+  const img = dctx.getImageData(0, 0, tw, th);
+  const d = img.data;
+  const hist = new Uint32Array(256);
+  const step = Math.max(1, Math.floor((tw * th) / 40000));
+  let total = 0;
+  for (let i = 0; i < d.length; i += 4 * step) {
+    const lum = Math.min(255, Math.round(0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2]));
+    hist[lum]++;
+    total++;
+  }
+
+  let acc = 0;
+  let p5 = 0;
+  let p50 = 128;
+  let p95 = 255;
+  for (let i = 0; i < 256; i++) {
+    acc += hist[i];
+    if (acc >= total * 0.05 && p5 === 0) p5 = i;
+    if (acc >= total * 0.5 && p50 === 128) p50 = i;
+    if (acc >= total * 0.95) {
+      p95 = i;
+      break;
+    }
+  }
+
+  // Apply gentle adaptive contrast & gamma ONLY when image is truly dim, flat, or overexposed
+  // (Leaves crisp logos, graphics, and well-exposed photos 100% untouched!)
+  const range = Math.max(30, p95 - p5);
+  const needsStretch = range < 140;
+  const needsGamma = p50 < 80 || p50 > 195;
+
+  if (needsStretch || needsGamma) {
+    // Compute safe mild gamma to pull midtones toward neutral ~128 without clipping
+    const gamma = p50 < 80
+      ? Math.max(0.72, Math.log(0.45) / Math.log(Math.max(0.12, p50 / 255)))
+      : p50 > 195
+      ? Math.min(1.36, Math.log(0.58) / Math.log(Math.min(0.92, p50 / 255)))
+      : 1.0;
+
+    const stretchLow = needsStretch ? Math.max(0, p5 * 0.6) : 0;
+    const stretchHigh = needsStretch ? Math.min(255, p95 + (255 - p95) * 0.4) : 255;
+    const invSpan = 255 / Math.max(80, stretchHigh - stretchLow);
+
+    const lut = new Uint8ClampedArray(256);
+    for (let v = 0; v < 256; v++) {
+      const stretched = Math.max(0, Math.min(255, (v - stretchLow) * invSpan));
+      lut[v] = Math.round(Math.pow(stretched / 255, gamma) * 255);
+    }
+
+    for (let i = 0; i < d.length; i += 4) {
+      d[i] = lut[d[i]];
+      d[i + 1] = lut[d[i + 1]];
+      d[i + 2] = lut[d[i + 2]];
+    }
+    dctx.putImageData(img, 0, 0);
+  }
+
+  return dstCanvas;
+}
+
 /**
  * Resizes a 2D single-channel Float32/Uint8 alpha map cleanly to exact target dimensions.
  */
@@ -202,27 +339,18 @@ async function runTransformersMatting(
   modelId: 'rmbg-1.4' | 'birefnet' | 'modnet',
   onProgress?: (info: AiProgressInfo) => void
 ): Promise<Uint8ClampedArray> {
-  const repoMap: Record<'rmbg-1.4' | 'birefnet' | 'modnet', { repoId: string; inputKey: string }> = {
-    'rmbg-1.4': { repoId: 'briaai/RMBG-1.4', inputKey: 'input' },
-    birefnet: { repoId: 'onnx-community/BiRefNet-ONNX', inputKey: 'input_image' },
-    modnet: { repoId: 'onnx-community/MODNet', inputKey: 'input' },
-  };
-  const { repoId, inputKey } = repoMap[modelId];
+  const { repoId, inputKey } = modelRepoMap[modelId];
   const bundle = await getHfModelBundle(modelId, repoId, inputKey, onProgress);
 
-  onProgress?.({ stage: 'processing', percent: 84, label: 'Detecting subject & fine hair...' });
+  onProgress?.({ stage: 'processing', percent: 84, label: 'Detecting subject & fine details...' });
+  await yieldToBrowser();
 
-  // Prepare RGBA -> RGB RawImage
-  const rgbCanvas = document.createElement('canvas');
-  rgbCanvas.width = source.width;
-  rgbCanvas.height = source.height;
-  const rctx = rgbCanvas.getContext('2d')!;
-  rctx.fillStyle = '#FFFFFF';
-  rctx.fillRect(0, 0, source.width, source.height);
-  rctx.putImageData(source, 0, 0);
-  const rawImg = await bundle.RawImage.fromCanvas(rgbCanvas);
+  // Downscale & normalize lighting ONLY for the AI model input (fast, low RAM, works in low/bright light)
+  const analysisCanvas = createAiNormalizedCanvas(source, 1024);
+  const rawImg = await bundle.RawImage.fromCanvas(analysisCanvas);
 
   const { pixel_values } = await bundle.processor(rawImg);
+  await yieldToBrowser();
 
   // Feed using model's expected input key (with safe fallback)
   let outputs: any;
@@ -234,6 +362,7 @@ async function runTransformersMatting(
   }
 
   onProgress?.({ stage: 'processing', percent: 94, label: 'Refining edges & removing halos...' });
+  await yieldToBrowser();
 
   // Extract first output tensor cleanly across RMBG / BiRefNet / MODNet signatures
   const outTensor =
@@ -329,7 +458,12 @@ async function runImglyFull(
 ): Promise<Uint8ClampedArray> {
   onProgress?.({ stage: 'loading', percent: 5, label: 'Loading ISNet Full model...' });
   const imgly = await import('@imgly/background-removal');
-  const blob = await imageDataToBlob(source);
+  // Use illumination-normalized <=1024px copy for faster, low-memory inference in any lighting
+  const analysisCanvas = createAiNormalizedCanvas(source, 1024);
+  const blob = await new Promise<Blob | null>((resolve) =>
+    analysisCanvas.toBlob(resolve, 'image/png')
+  );
+  if (!blob) throw new Error('Failed to encode analysis image');
 
   const cutoutBlob = await imgly.removeBackground(blob, {
     model: 'isnet',
@@ -361,6 +495,157 @@ async function runImglyFull(
 }
 
 /**
+ * Automatically removes detached ghostly background artifacts (e.g. stray leaves,
+ * tree branches, wall smudges, or floating dust) returned by neural segmentation models.
+ * Preserves:
+ * - Multi-person subjects and separate solid objects/logo text (high average alpha)
+ * - Fine wispy hair strands close to the main subject bounding box
+ * - Manual Keep/Erase brush strokes (runs once right after AI detection)
+ */
+function removeStrayBackgroundIslands(
+  alpha: Uint8ClampedArray,
+  width: number,
+  height: number
+): Uint8ClampedArray {
+  const n = width * height;
+  const labels = new Int32Array(n); // 0 = unvisited/empty
+  const queue = new Int32Array(n);
+  const CONN_THRESH = 10;
+
+  interface CompStat {
+    id: number;
+    area: number;
+    sumAlpha: number;
+    peakAlpha: number;
+    minX: number;
+    maxX: number;
+    minY: number;
+    maxY: number;
+  }
+
+  const comps: CompStat[] = [];
+  let nextId = 1;
+
+  for (let start = 0; start < n; start++) {
+    if (labels[start] !== 0 || alpha[start] < CONN_THRESH) continue;
+    const id = nextId++;
+    labels[start] = id;
+    let head = 0;
+    let tail = 0;
+    queue[tail++] = start;
+
+    let area = 0;
+    let sumAlpha = 0;
+    let peakAlpha = 0;
+    let minX = width;
+    let maxX = 0;
+    let minY = height;
+    let maxY = 0;
+
+    while (head < tail) {
+      const idx = queue[head++];
+      const a = alpha[idx];
+      area++;
+      sumAlpha += a;
+      if (a > peakAlpha) peakAlpha = a;
+
+      const x = idx % width;
+      const y = (idx - x) / width;
+      if (x < minX) minX = x;
+      if (x > maxX) maxX = x;
+      if (y < minY) minY = y;
+      if (y > maxY) maxY = y;
+
+      if (x > 0) {
+        const ni = idx - 1;
+        if (labels[ni] === 0 && alpha[ni] >= CONN_THRESH) {
+          labels[ni] = id;
+          queue[tail++] = ni;
+        }
+      }
+      if (x < width - 1) {
+        const ni = idx + 1;
+        if (labels[ni] === 0 && alpha[ni] >= CONN_THRESH) {
+          labels[ni] = id;
+          queue[tail++] = ni;
+        }
+      }
+      if (y > 0) {
+        const ni = idx - width;
+        if (labels[ni] === 0 && alpha[ni] >= CONN_THRESH) {
+          labels[ni] = id;
+          queue[tail++] = ni;
+        }
+      }
+      if (y < height - 1) {
+        const ni = idx + width;
+        if (labels[ni] === 0 && alpha[ni] >= CONN_THRESH) {
+          labels[ni] = id;
+          queue[tail++] = ni;
+        }
+      }
+    }
+
+    comps.push({ id, area, sumAlpha, peakAlpha, minX, maxX, minY, maxY });
+  }
+
+  if (comps.length <= 1) return alpha;
+
+  // Identify primary subject component (largest total alpha mass)
+  let mainComp = comps[0];
+  for (let i = 1; i < comps.length; i++) {
+    if (comps[i].sumAlpha > mainComp.sumAlpha) {
+      mainComp = comps[i];
+    }
+  }
+  const maxSumAlpha = mainComp.sumAlpha;
+  const nearMargin = Math.max(20, Math.round(Math.min(width, height) * 0.025));
+
+  const dropIds = new Uint8Array(nextId);
+  let anyDropped = false;
+
+  for (let i = 0; i < comps.length; i++) {
+    const c = comps[i];
+    if (c.id === mainComp.id) continue;
+
+    const avgAlpha = c.sumAlpha / Math.max(1, c.area);
+    const ratio = c.sumAlpha / Math.max(1, maxSumAlpha);
+
+    // Distance between this component's bounding box and the primary subject's bounding box
+    const dx = Math.max(0, mainComp.minX - c.maxX, c.minX - mainComp.maxX);
+    const dy = Math.max(0, mainComp.minY - c.maxY, c.minY - mainComp.maxY);
+    const boxDist = Math.hypot(dx, dy);
+
+    // 1) Very faint dust specks anywhere
+    const isFaintDust = ratio < 0.002 && avgAlpha < 95;
+    // 2) Detached ghostly background artifact (stray leaf, branch, shadow, smudge)
+    const isDetachedGhost =
+      boxDist > nearMargin &&
+      (
+        (ratio < 0.14 && avgAlpha < 195) ||
+        (ratio < 0.08 && avgAlpha < 220 && c.peakAlpha < 252) ||
+        (ratio < 0.005 && avgAlpha < 225)
+      );
+
+    if (isFaintDust || isDetachedGhost) {
+      dropIds[c.id] = 1;
+      anyDropped = true;
+    }
+  }
+
+  if (!anyDropped) return alpha;
+
+  const out = new Uint8ClampedArray(alpha);
+  for (let i = 0; i < n; i++) {
+    const lbl = labels[i];
+    if (lbl > 0 && dropIds[lbl]) {
+      out[i] = 0;
+    }
+  }
+  return out;
+}
+
+/**
  * Runs the selected high-precision neural network background remover (zero paid API keys).
  * Falls back gracefully to ISNet Full and then local offline edge matting if unavailable.
  */
@@ -372,7 +657,8 @@ export async function runLocalAiCutout(
   // Primary path: selected Hugging Face model
   if (model !== 'isnet') {
     try {
-      const alpha = await runTransformersMatting(source, model, onProgress);
+      const rawAlpha = await runTransformersMatting(source, model, onProgress);
+      const alpha = removeStrayBackgroundIslands(rawAlpha, source.width, source.height);
       onProgress?.({ stage: 'done', percent: 100, label: 'Background removed' });
       return { alpha, usedEngine: model };
     } catch (err) {
@@ -382,7 +668,8 @@ export async function runLocalAiCutout(
 
   // Backup 1: ISNet Full FP32 via @imgly/background-removal
   try {
-    const alpha = await runImglyFull(source, onProgress);
+    const rawAlpha = await runImglyFull(source, onProgress);
+    const alpha = removeStrayBackgroundIslands(rawAlpha, source.width, source.height);
     onProgress?.({ stage: 'done', percent: 100, label: 'Background removed' });
     return { alpha, usedEngine: 'isnet' };
   } catch (err) {
@@ -391,7 +678,11 @@ export async function runLocalAiCutout(
 
   // Backup 2: Pure zero-network border color-cluster fallback
   onProgress?.({ stage: 'processing', percent: 65, label: 'Using local offline remover...' });
-  const fallbackAlpha = computeLocalOfflineFallbackAlpha(source);
+  const fallbackAlpha = removeStrayBackgroundIslands(
+    computeLocalOfflineFallbackAlpha(source),
+    source.width,
+    source.height
+  );
   onProgress?.({ stage: 'done', percent: 100, label: 'Background removed (offline mode)' });
   return { alpha: fallbackAlpha, usedEngine: 'offline-fallback' };
 }
@@ -623,12 +914,88 @@ function buildOuterFringeMask(
 }
 
 /**
+ * Restores DEEPLY enclosed interior pockets (like white letters "W"/"A" inside a logo,
+ * clouds, white shirts, eyeglasses, teeth, and document interiors) to 100% solid opaque
+ * using an O(N) border-connected BFS flood fill.
+ *
+ * Critical portrait safeguard:
+ * - Flood fills through all non-solid pixels (alpha < 215) so wispy hair fringes stay
+ *   connected to the outside background and are NEVER hardened into solid color halos.
+ * - Keeps a 2px soft edge buffer inside the outside boundary untouched so anti-aliased
+ *   edges and fine gray hair tips remain naturally semi-transparent.
+ */
+function protectInteriorPixels(
+  alpha: Uint8ClampedArray,
+  width: number,
+  height: number
+): Uint8ClampedArray {
+  const n = width * height;
+  const outsideBg = new Uint8ClampedArray(n);
+  const queue = new Int32Array(n);
+  let head = 0;
+  let tail = 0;
+
+  const SOLID_WALL_ALPHA = 215;
+
+  const pushIfOutside = (idx: number) => {
+    if (outsideBg[idx] || alpha[idx] >= SOLID_WALL_ALPHA) return;
+    outsideBg[idx] = 1;
+    queue[tail++] = idx;
+  };
+
+  for (let x = 0; x < width; x++) {
+    pushIfOutside(x);
+    pushIfOutside((height - 1) * width + x);
+  }
+  for (let y = 0; y < height; y++) {
+    pushIfOutside(y * width);
+    pushIfOutside(y * width + width - 1);
+  }
+
+  while (head < tail) {
+    const idx = queue[head++];
+    const x = idx % width;
+    const y = (idx - x) / width;
+    if (x > 0) pushIfOutside(idx - 1);
+    if (x < width - 1) pushIfOutside(idx + 1);
+    if (y > 0) pushIfOutside(idx - width);
+    if (y < height - 1) pushIfOutside(idx + width);
+  }
+
+  // Dilate outsideBg inward by 2px so wispy hair strands & outer anti-alias edges stay soft
+  const edgeBuffer = morphAlpha(outsideBg, width, height, 2, true);
+
+  const out = new Uint8ClampedArray(alpha);
+  for (let y = 2; y < height - 2; y++) {
+    const row = y * width;
+    for (let x = 2; x < width - 2; x++) {
+      const i = row + x;
+      if (outsideBg[i] || edgeBuffer[i] > 0 || out[i] >= 255) continue;
+      out[i] = 255;
+    }
+  }
+  return out;
+}
+
+/**
+ * Builds the transparent RGBA foreground cutout layer ONCE per refine change
+ * so moving the subject and swapping solid background colors runs at 60 FPS on the GPU.
+ */
+export function buildSubjectCutout(
+  original: ImageData,
+  baseAlpha: Uint8ClampedArray,
+  refine: AiRefineParams,
+  scale = 1
+): ImageData {
+  return compositeAiResult(original, baseAlpha, refine, 'transparent', scale);
+}
+
+/**
  * Clipdrop-grade edge composition:
- * 1) Optional morphological trim/grow
+ * 1) Interior hole protection (keeps logos, white text, eyes, shirts 100% solid!)
  * 2) Matte contrast cleanup (kills background haze & ghostly halos)
- * 3) Optional single-pass soft feather (default 0 px for razor-sharp cuts)
- * 4) True local-background alpha unmixing + outer JPEG fringe color decontamination
- *    (eliminates cyan/blue/green halos around gray hair, beards, ears, and white shirts)
+ * 3) Optional morphological trim/grow & single-pass soft feather
+ * 4) Fast local-background alpha unmixing + outer JPEG fringe color decontamination
  */
 export function compositeAiResult(
   original: ImageData,
@@ -639,6 +1006,10 @@ export function compositeAiResult(
 ): ImageData {
   const { width, height, data } = original;
   let alpha = baseAlpha;
+
+  if (refine.protectInterior) {
+    alpha = protectInteriorPixels(alpha, width, height);
+  }
 
   if (refine.matteClean > 0) {
     alpha = cleanAlphaLevels(alpha, refine.matteClean);
@@ -657,8 +1028,13 @@ export function compositeAiResult(
   const isTransparent = bgHex === 'transparent';
   const [targetR, targetG, targetB] = isTransparent ? [0, 0, 0] : hexToRgbTuple(bgHex);
   const decontam = Math.max(0, Math.min(1, refine.decontaminate / 100));
+  const fringeRingPx = Math.max(3, Math.round(4.5 * Math.max(0.65, scale)));
   const fringeRing = decontam > 0
-    ? buildOuterFringeMask(alpha, width, height, Math.max(2, Math.round(2.5 * Math.max(0.6, scale))))
+    ? buildOuterFringeMask(alpha, width, height, fringeRingPx)
+    : null;
+  // Tight 2px outermost rim mask for safe background-matched alpha melt on wispy hair gaps
+  const outerRimMask = decontam > 0
+    ? buildOuterFringeMask(alpha, width, height, Math.max(2, Math.round(2 * Math.max(0.7, scale))))
     : null;
 
   const out = new Uint8ClampedArray(data.length);
@@ -668,7 +1044,7 @@ export function compositeAiResult(
     for (let x = 0; x < width; x++) {
       const i = row + x;
       const p = i * 4;
-      const aByte = alpha[i];
+      let aByte = alpha[i];
 
       if (aByte <= 2) {
         if (isTransparent) {
@@ -689,31 +1065,31 @@ export function compositeAiResult(
       let fg = data[p + 1];
       let fb = data[p + 2];
 
-      // True local-background alpha unmixing + spill suppression on BOTH semi-transparent AND outer JPEG rim
+      // Studio-grade color-line decontamination + spill-alpha removal:
+      // - Destroys sky-blue / green / white halos trapped behind gray hair & collars
+      // - Protects vibrant logo borders (yellow/gold/red/blue off the Fg->Bg color line)
       if (decontam > 0 && fringeRing && fringeRing[i]) {
-        // Sample clean interior foreground color (deep inside subject, NOT in fringe band)
         let fgR = 0, fgG = 0, fgB = 0, fgCount = 0;
-        // Sample real local background color just outside the cutout edge
         let bgR = 0, bgG = 0, bgB = 0, bgCount = 0;
 
-        const radFg = 5;
-        const y0F = y - radFg < 0 ? 0 : y - radFg;
-        const y1F = y + radFg >= height ? height - 1 : y + radFg;
-        const x0F = x - radFg < 0 ? 0 : x - radFg;
-        const x1F = x + radFg >= width ? width - 1 : x + radFg;
+        const rad = 8;
+        const y0 = y - rad < 0 ? 0 : y - rad;
+        const y1 = y + rad >= height ? height - 1 : y + rad;
+        const x0 = x - rad < 0 ? 0 : x - rad;
+        const x1 = x + rad >= width ? width - 1 : x + rad;
 
-        for (let ny = y0F; ny <= y1F; ny += 2) {
+        for (let ny = y0; ny <= y1; ny += 2) {
           const nrow = ny * width;
-          for (let nx = x0F; nx <= x1F; nx += 2) {
+          for (let nx = x0; nx <= x1; nx += 2) {
             const ni = nrow + nx;
             const np = ni * 4;
             const na = alpha[ni];
-            if (na >= 245 && !fringeRing[ni]) {
+            if (na >= 242 && !fringeRing[ni]) {
               fgR += data[np];
               fgG += data[np + 1];
               fgB += data[np + 2];
               fgCount++;
-            } else if (na <= 12) {
+            } else if (na <= 16) {
               bgR += data[np];
               bgG += data[np + 1];
               bgB += data[np + 2];
@@ -722,9 +1098,9 @@ export function compositeAiResult(
           }
         }
 
-        // Fallback wider search for interior foreground color if hair strand is very thin
+        // Fallback wider search for clean interior color on thin hair strands
         if (fgCount === 0) {
-          const radWide = 9;
+          const radWide = 13;
           const y0W = y - radWide < 0 ? 0 : y - radWide;
           const y1W = y + radWide >= height ? height - 1 : y + radWide;
           const x0W = x - radWide < 0 ? 0 : x - radWide;
@@ -748,55 +1124,88 @@ export function compositeAiResult(
         const meanFgG = fgCount > 0 ? fgG / fgCount : fg;
         const meanFgB = fgCount > 0 ? fgB / fgCount : fb;
 
-        // 1) Closed-form alpha un-mixing on semi-transparent edges (removes bright sky/blue/green glow)
-        if (aByte < 245 && bgCount > 0) {
-          const meanBgR = bgR / bgCount;
-          const meanBgG = bgG / bgCount;
-          const meanBgB = bgB / bgCount;
-          const aNorm = Math.max(0.32, aByte / 255);
-          const unmixR = Math.max(0, Math.min(255, (fr - (1 - aNorm) * meanBgR) / aNorm));
-          const unmixG = Math.max(0, Math.min(255, (fg - (1 - aNorm) * meanBgG) / aNorm));
-          const unmixB = Math.max(0, Math.min(255, (fb - (1 - aNorm) * meanBgB) / aNorm));
-
-          // Blend unmixed result with true interior hair/shirt color weighted by transparency
-          const pullToInterior = Math.min(1, (1 - aByte / 255) * 1.15) * decontam;
-          fr = unmixR * (1 - pullToInterior * 0.65) + meanFgR * (pullToInterior * 0.65);
-          fg = unmixG * (1 - pullToInterior * 0.65) + meanFgG * (pullToInterior * 0.65);
-          fb = unmixB * (1 - pullToInterior * 0.65) + meanFgB * (pullToInterior * 0.65);
-        }
-
-        // 2) Directional spill detection on outer opaque rim (kills JPEG blue/green bleed on gray hair & white shirts!)
         if (bgCount > 0 && fgCount > 0) {
           const meanBgR = bgR / bgCount;
           const meanBgG = bgG / bgCount;
           const meanBgB = bgB / bgCount;
 
-          const dBg = Math.hypot(fr - meanBgR, fg - meanBgG, fb - meanBgB);
-          const dFg = Math.hypot(fr - meanFgR, fg - meanFgG, fb - meanFgB);
-          const dSpan = Math.hypot(meanBgR - meanFgR, meanBgG - meanFgG, meanBgB - meanFgB);
+          const vx = meanBgR - meanFgR;
+          const vy = meanBgG - meanFgG;
+          const vz = meanBgB - meanFgB;
+          const spanSq = vx * vx + vy * vy + vz * vz;
+          const dSpan = Math.sqrt(spanSq);
 
-          if (dSpan > 18 && dBg < dSpan * 0.88 && dFg > dBg * 0.35) {
-            // Pixel color is noticeably pulled toward the old background — replace spill with true interior color
-            const spillFactor = Math.min(1, Math.max(0, (dSpan - dBg) / dSpan)) * decontam;
-            const replaceW = Math.min(0.95, spillFactor * (aByte < 240 ? 1.15 : 0.82));
-            fr = fr * (1 - replaceW) + meanFgR * replaceW;
-            fg = fg * (1 - replaceW) + meanFgG * replaceW;
-            fb = fb * (1 - replaceW) + meanFgB * replaceW;
-          } else if (aByte < 240) {
-            const blendW = (1 - aByte / 255) * decontam * 0.6;
+          if (dSpan > 18) {
+            // Exact orthogonal projection onto the Foreground -> Background RGB segment
+            const tRaw = ((fr - meanFgR) * vx + (fg - meanFgG) * vy + (fb - meanFgB) * vz) / spanSq;
+            const tc = tRaw < 0 ? 0 : tRaw > 1 ? 1 : tRaw;
+            const projR = meanFgR + tc * vx;
+            const projG = meanFgG + tc * vy;
+            const projB = meanFgB + tc * vz;
+            const perpDist = Math.hypot(fr - projR, fg - projG, fb - projB);
+            const dBg = Math.hypot(fr - meanBgR, fg - meanBgG, fb - meanBgB);
+
+            // Vibrant logo outlines sit far off the Fg->Bg line -> onLineScore drops to 0 (protected!)
+            const onLineScore = perpDist >= 46 ? 0 : perpDist <= 14 ? 1 : (46 - perpDist) / 32;
+
+            // 1) Semi-transparent fringe: closed-form unmixing + strong pull to clean hair/subject color
+            if (aByte < 246) {
+              const aNorm = Math.max(0.28, aByte / 255);
+              const unmixR = Math.max(0, Math.min(255, (fr - (1 - aNorm) * meanBgR) / aNorm));
+              const unmixG = Math.max(0, Math.min(255, (fg - (1 - aNorm) * meanBgG) / aNorm));
+              const unmixB = Math.max(0, Math.min(255, (fb - (1 - aNorm) * meanBgB) / aNorm));
+
+              const spillPush = Math.min(1, Math.max((1 - aByte / 255) * 1.15, tc * onLineScore * 1.25)) * decontam;
+              fr = unmixR * (1 - spillPush * 0.82) + meanFgR * (spillPush * 0.82);
+              fg = unmixG * (1 - spillPush * 0.82) + meanFgG * (spillPush * 0.82);
+              fb = unmixB * (1 - spillPush * 0.82) + meanFgB * (spillPush * 0.82);
+            } else if (tc > 0.2 && onLineScore > 0.25) {
+              // 2) Opaque outer rim with JPEG background spill (e.g. cyan bleed onto gray hair tips)
+              const replaceW = Math.min(0.95, tc * onLineScore * decontam * 1.2);
+              fr = fr * (1 - replaceW) + meanFgR * replaceW;
+              fg = fg * (1 - replaceW) + meanFgG * replaceW;
+              fb = fb * (1 - replaceW) + meanFgB * replaceW;
+            }
+
+            // 3) Melt away nearly pure leftover background pixels trapped behind wispy hair/ears
+            if (onLineScore > 0.45 && dBg < 44) {
+              const isSemi = aByte < 252;
+              const inOuterRim = Boolean(outerRimMask && outerRimMask[i]);
+              if (isSemi && tc > 0.56) {
+                const cut = Math.min(1, ((tc - 0.56) / 0.28)) * onLineScore * decontam;
+                aByte = Math.round(aByte * (1 - cut));
+              } else if (inOuterRim && tc > 0.72 && dBg < 28) {
+                const cut = Math.min(0.95, ((tc - 0.72) / 0.2)) * onLineScore * decontam;
+                aByte = Math.round(aByte * (1 - cut));
+              }
+            }
+          } else if (aByte < 238) {
+            const blendW = (1 - aByte / 255) * decontam * 0.55;
             fr = fr * (1 - blendW) + meanFgR * blendW;
             fg = fg * (1 - blendW) + meanFgG * blendW;
             fb = fb * (1 - blendW) + meanFgB * blendW;
           }
         } else if (fgCount > 0 && aByte < 242) {
-          const blendW = (1 - aByte / 255) * decontam * 0.72;
+          const blendW = (1 - aByte / 255) * decontam * 0.75;
           fr = fr * (1 - blendW) + meanFgR * blendW;
           fg = fg * (1 - blendW) + meanFgG * blendW;
           fb = fb * (1 - blendW) + meanFgB * blendW;
         }
       }
 
-      if (isTransparent) {
+      if (aByte <= 2) {
+        if (isTransparent) {
+          out[p] = 0;
+          out[p + 1] = 0;
+          out[p + 2] = 0;
+          out[p + 3] = 0;
+        } else {
+          out[p] = targetR;
+          out[p + 1] = targetG;
+          out[p + 2] = targetB;
+          out[p + 3] = 255;
+        }
+      } else if (isTransparent) {
         out[p] = Math.round(fr);
         out[p + 1] = Math.round(fg);
         out[p + 2] = Math.round(fb);

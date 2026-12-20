@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   FolderOpen,
   Sparkles,
+  Move,
   Paintbrush,
   Eraser,
   Hand,
@@ -15,6 +16,7 @@ import {
   Loader2,
   Undo2,
   Redo2,
+  Crosshair,
   Image as ImageIcon,
 } from 'lucide-react';
 import { loadFileToImageData } from '../image-engine/canvasRenderer';
@@ -22,7 +24,9 @@ import { createPreviewProxy } from '../image-engine/previewProxy';
 import {
   AI_MODEL_OPTIONS,
   DEFAULT_AI_REFINE,
-  compositeAiResult,
+  buildSubjectCutout,
+  isAiModelWarm,
+  preloadAiModel,
   runLocalAiCutout,
   type AiModelQuality,
   type AiProgressInfo,
@@ -49,9 +53,9 @@ const BG_SWATCHES = [
   { id: 'transparent', label: 'Transparent', hex: 'transparent' },
 ];
 
-type TouchTool = 'pan' | 'keep' | 'erase';
+type StudioTool = 'move' | 'pan' | 'keep' | 'erase';
 
-const PREVIEW_MAX_DIM = 720;
+const PREVIEW_MAX_DIM = 680;
 const MIN_ZOOM = 0.05;
 const MAX_ZOOM = 32;
 const MAX_MASK_HISTORY = 20;
@@ -68,8 +72,11 @@ export const AiBackgroundStudio: React.FC<AiBackgroundStudioProps> = ({
   const viewportRef = useRef<HTMLDivElement>(null);
   const displayCanvasRef = useRef<HTMLCanvasElement>(null);
 
-  // Stores the editable full-resolution AI alpha mask (0 = background, 255 = subject)
+  // Full-resolution editable AI alpha mask canvas
   const maskCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  // Cached transparent RGBA foreground cutout canvas (decoupled from bg color & subject offset for 60 FPS move!)
+  const cutoutCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const cutoutFullResRef = useRef(false);
   const fullResTimerRef = useRef<number | null>(null);
   const isSlidingRef = useRef(false);
 
@@ -85,18 +92,22 @@ export const AiBackgroundStudio: React.FC<AiBackgroundStudioProps> = ({
 
   const [hasCutout, setHasCutout] = useState(false);
   const [maskVersion, setMaskVersion] = useState(0);
+  const [cutoutVersion, setCutoutVersion] = useState(0);
   const [bgHex, setBgHex] = useState('#1E64B4');
+  const [subjectOffset, setSubjectOffset] = useState({ x: 0, y: 0 });
   const [modelQuality, setModelQuality] = useState<AiModelQuality>('rmbg-1.4');
+  const [modelWarmState, setModelWarmState] = useState<'idle' | 'warming' | 'ready'>(() =>
+    isAiModelWarm('rmbg-1.4') ? 'ready' : 'idle'
+  );
   const [refine, setRefine] = useState<AiRefineParams>({ ...DEFAULT_AI_REFINE });
   const refineRef = useRef(refine);
-  const bgHexRef = useRef(bgHex);
   const [usedEngine, setUsedEngine] = useState<string | null>(null);
 
   const [isProcessing, setIsProcessing] = useState(false);
   const [progress, setProgress] = useState<AiProgressInfo | null>(null);
   const [holdOriginal, setHoldOriginal] = useState(false);
 
-  const [activeTool, setActiveTool] = useState<TouchTool>('pan');
+  const [activeTool, setActiveTool] = useState<StudioTool>('move');
   const [brushSize, setBrushSize] = useState(44);
   const [cursorInfo, setCursorInfo] = useState<{ x: number; y: number } | null>(null);
   const [zoom, setZoom] = useState(1);
@@ -104,11 +115,13 @@ export const AiBackgroundStudio: React.FC<AiBackgroundStudioProps> = ({
   const isSpaceRef = useRef(false);
 
   const dragRef = useRef<{
-    mode: 'pan' | 'paint' | null;
+    mode: 'move' | 'pan' | 'paint' | null;
     startClientX: number;
     startClientY: number;
     startPanX: number;
     startPanY: number;
+    startObjX: number;
+    startObjY: number;
     lastImgX: number;
     lastImgY: number;
     painted: boolean;
@@ -118,6 +131,8 @@ export const AiBackgroundStudio: React.FC<AiBackgroundStudioProps> = ({
     startClientY: 0,
     startPanX: 0,
     startPanY: 0,
+    startObjX: 0,
+    startObjY: 0,
     lastImgX: 0,
     lastImgY: 0,
     painted: false,
@@ -127,9 +142,17 @@ export const AiBackgroundStudio: React.FC<AiBackgroundStudioProps> = ({
     refineRef.current = refine;
   }, [refine]);
 
+  // Silently pre-warm the selected AI model in the background so shop clicks run with zero wait
   useEffect(() => {
-    bgHexRef.current = bgHex;
-  }, [bgHex]);
+    if (isAiModelWarm(modelQuality)) {
+      setModelWarmState('ready');
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      void preloadAiModel(modelQuality, (state) => setModelWarmState(state));
+    }, 350);
+    return () => window.clearTimeout(timer);
+  }, [modelQuality]);
 
   // Sync automatically when a new Editor image opens
   useEffect(() => {
@@ -138,8 +161,10 @@ export const AiBackgroundStudio: React.FC<AiBackgroundStudioProps> = ({
       setPhoto(sourceImage);
       setPhotoName(fileName || 'photo');
       setHasCutout(false);
+      setSubjectOffset({ x: 0, y: 0 });
       setUsedEngine(null);
       maskCanvasRef.current = null;
+      cutoutCanvasRef.current = null;
       maskHistoryRef.current = [];
       maskHistoryIdxRef.current = -1;
       setCanUndo(false);
@@ -152,9 +177,8 @@ export const AiBackgroundStudio: React.FC<AiBackgroundStudioProps> = ({
     return createPreviewProxy(photo, PREVIEW_MAX_DIM);
   }, [photo]);
 
-  const previewScale = photo && previewSource && photo.width > 0
-    ? previewSource.width / photo.width
-    : 1;
+  const previewScale =
+    photo && previewSource && photo.width > 0 ? previewSource.width / photo.width : 1;
 
   const fitView = useCallback((w: number, h: number) => {
     const vp = viewportRef.current;
@@ -197,9 +221,7 @@ export const AiBackgroundStudio: React.FC<AiBackgroundStudioProps> = ({
   }, []);
 
   const writeMaskAlpha = useCallback((alpha: Uint8ClampedArray, w: number, h: number) => {
-    if (!maskCanvasRef.current) {
-      maskCanvasRef.current = document.createElement('canvas');
-    }
+    if (!maskCanvasRef.current) maskCanvasRef.current = document.createElement('canvas');
     const mc = maskCanvasRef.current;
     mc.width = w;
     mc.height = h;
@@ -213,6 +235,18 @@ export const AiBackgroundStudio: React.FC<AiBackgroundStudioProps> = ({
       img.data[p + 3] = alpha[i];
     }
     ctx.putImageData(img, 0, 0);
+  }, []);
+
+  const putCutoutToCache = useCallback((img: ImageData, isFullRes: boolean) => {
+    if (!cutoutCanvasRef.current) cutoutCanvasRef.current = document.createElement('canvas');
+    const c = cutoutCanvasRef.current;
+    if (c.width !== img.width || c.height !== img.height) {
+      c.width = img.width;
+      c.height = img.height;
+    }
+    c.getContext('2d')?.putImageData(img, 0, 0);
+    cutoutFullResRef.current = isFullRes;
+    setCutoutVersion((v) => v + 1);
   }, []);
 
   const pushMaskSnapshot = useCallback((alpha: Uint8ClampedArray) => {
@@ -246,63 +280,78 @@ export const AiBackgroundStudio: React.FC<AiBackgroundStudioProps> = ({
     setMaskVersion((v) => v + 1);
   }, [photo, writeMaskAlpha]);
 
-  const presentImage = useCallback((img: ImageData) => {
-    const display = displayCanvasRef.current;
-    if (!display) return;
-    if (display.width !== img.width || display.height !== img.height) {
-      display.width = img.width;
-      display.height = img.height;
-    }
-    display.getContext('2d')?.putImageData(img, 0, 0);
-  }, []);
-
-  const scheduleFullRes = useCallback(() => {
+  // Step 1: Build transparent subject cutout (ONLY runs when mask or refine sliders change!)
+  const scheduleFullResCutout = useCallback(() => {
     if (fullResTimerRef.current !== null) {
       window.clearTimeout(fullResTimerRef.current);
       fullResTimerRef.current = null;
     }
-    if (!photo || !hasCutout || holdOriginal || isSlidingRef.current) return;
+    if (!photo || !hasCutout || isSlidingRef.current) return;
     fullResTimerRef.current = window.setTimeout(() => {
       fullResTimerRef.current = null;
       if (isSlidingRef.current || !photo) return;
       const fullAlpha = readMaskAlpha(photo.width, photo.height);
       if (!fullAlpha) return;
-      const finalImg = compositeAiResult(photo, fullAlpha, refineRef.current, bgHexRef.current, 1);
-      presentImage(finalImg);
-    }, 60);
-  }, [photo, hasCutout, holdOriginal, readMaskAlpha, presentImage]);
+      const fullCutout = buildSubjectCutout(photo, fullAlpha, refineRef.current, 1);
+      putCutoutToCache(fullCutout, true);
+    }, 85);
+  }, [photo, hasCutout, readMaskAlpha, putCutoutToCache]);
 
-  // Live render effect (proxy during drag, full-res once idle)
   useEffect(() => {
-    if (!photo) return;
-    if (holdOriginal || !hasCutout) {
-      presentImage(photo);
-      return;
-    }
-    if (!previewSource) return;
-
+    if (!photo || !hasCutout || !previewSource) return;
     const rafId = window.requestAnimationFrame(() => {
       const pAlpha = readMaskAlpha(previewSource.width, previewSource.height);
-      if (!pAlpha) {
-        presentImage(photo);
-        return;
-      }
-      const previewImg = compositeAiResult(previewSource, pAlpha, refine, bgHex, previewScale);
-      presentImage(previewImg);
+      if (!pAlpha) return;
+      const pCutout = buildSubjectCutout(previewSource, pAlpha, refine, previewScale);
+      putCutoutToCache(pCutout, false);
       if (!isSlidingRef.current) {
-        scheduleFullRes();
+        scheduleFullResCutout();
       }
     });
-
     return () => window.cancelAnimationFrame(rafId);
-  }, [photo, previewSource, previewScale, hasCutout, maskVersion, refine, bgHex, holdOriginal, readMaskAlpha, presentImage, scheduleFullRes]);
+  }, [photo, hasCutout, previewSource, previewScale, maskVersion, refine, readMaskAlpha, putCutoutToCache, scheduleFullResCutout]);
 
-  // Global pointer release safety for sliders
+  // Step 2: Instant 60 FPS GPU composite (runs whenever bgHex OR subjectOffset OR cutout changes!)
+  useEffect(() => {
+    const display = displayCanvasRef.current;
+    if (!display || !photo) return;
+
+    if (display.width !== photo.width || display.height !== photo.height) {
+      display.width = photo.width;
+      display.height = photo.height;
+    }
+    const ctx = display.getContext('2d');
+    if (!ctx) return;
+
+    ctx.clearRect(0, 0, photo.width, photo.height);
+
+    if (holdOriginal || !hasCutout || !cutoutCanvasRef.current) {
+      ctx.putImageData(photo, 0, 0);
+      return;
+    }
+
+    if (bgHex !== 'transparent') {
+      ctx.fillStyle = bgHex;
+      ctx.fillRect(0, 0, photo.width, photo.height);
+    }
+
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
+    ctx.drawImage(
+      cutoutCanvasRef.current,
+      subjectOffset.x,
+      subjectOffset.y,
+      photo.width,
+      photo.height
+    );
+  }, [photo, hasCutout, holdOriginal, bgHex, subjectOffset, cutoutVersion]);
+
+  // Global slider release safety
   useEffect(() => {
     const onUp = () => {
       if (isSlidingRef.current) {
         isSlidingRef.current = false;
-        scheduleFullRes();
+        scheduleFullResCutout();
       }
     };
     window.addEventListener('pointerup', onUp, true);
@@ -312,9 +361,9 @@ export const AiBackgroundStudio: React.FC<AiBackgroundStudioProps> = ({
       window.removeEventListener('pointercancel', onUp, true);
       if (fullResTimerRef.current !== null) window.clearTimeout(fullResTimerRef.current);
     };
-  }, [scheduleFullRes]);
+  }, [scheduleFullResCutout]);
 
-  // Keyboard shortcuts: [ ] brush size, Ctrl++/Ctrl+-/Ctrl+0 zoom, Ctrl+Z/Y undo/redo, Space pan
+  // Keyboard shortcuts: [ ] brush, Arrows nudge movable subject, Ctrl+Z/Y undo/redo, Ctrl++/Ctrl+-/Ctrl+0 zoom, Space pan
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
@@ -333,7 +382,24 @@ export const AiBackgroundStudio: React.FC<AiBackgroundStudioProps> = ({
       } else if (e.key === ']' || e.key === '}') {
         e.preventDefault();
         setBrushSize((s) => Math.min(260, s + (e.shiftKey ? 16 : 6)));
-      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z' && !e.shiftKey) {
+      } else if (hasCutout && activeTool === 'move' && !holdOriginal) {
+        const step = e.shiftKey ? 10 : 1;
+        if (e.key === 'ArrowLeft') {
+          e.preventDefault();
+          setSubjectOffset((o) => ({ ...o, x: o.x - step }));
+        } else if (e.key === 'ArrowRight') {
+          e.preventDefault();
+          setSubjectOffset((o) => ({ ...o, x: o.x + step }));
+        } else if (e.key === 'ArrowUp') {
+          e.preventDefault();
+          setSubjectOffset((o) => ({ ...o, y: o.y - step }));
+        } else if (e.key === 'ArrowDown') {
+          e.preventDefault();
+          setSubjectOffset((o) => ({ ...o, y: o.y + step }));
+        }
+      }
+
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z' && !e.shiftKey) {
         e.preventDefault();
         handleUndoMask();
       } else if (
@@ -362,15 +428,17 @@ export const AiBackgroundStudio: React.FC<AiBackgroundStudioProps> = ({
       window.removeEventListener('keydown', onKeyDown, true);
       window.removeEventListener('keyup', onKeyUp);
     };
-  }, [photo, fitView, handleUndoMask, handleRedoMask]);
+  }, [photo, hasCutout, activeTool, holdOriginal, fitView, handleUndoMask, handleRedoMask]);
 
   const handleRunAutoCutout = async (targetColor?: string) => {
     if (!photo || isProcessing) return;
-    if (targetColor !== undefined) {
-      setBgHex(targetColor);
-    }
+    if (targetColor !== undefined) setBgHex(targetColor);
     setIsProcessing(true);
-    setProgress({ stage: 'loading', percent: 5, label: 'Starting AI background remover...' });
+    setProgress({
+      stage: 'loading',
+      percent: isAiModelWarm(modelQuality) ? 45 : 5,
+      label: isAiModelWarm(modelQuality) ? 'Removing background...' : 'Starting AI engine...',
+    });
 
     try {
       const { alpha, usedEngine: engine } = await runLocalAiCutout(photo, modelQuality, (info) => {
@@ -381,22 +449,27 @@ export const AiBackgroundStudio: React.FC<AiBackgroundStudioProps> = ({
       maskHistoryIdxRef.current = -1;
       pushMaskSnapshot(alpha);
       setUsedEngine(engine);
+      if (engine !== 'offline-fallback' && engine !== 'isnet') {
+        setModelWarmState('ready');
+      }
       setHasCutout(true);
+      setSubjectOffset({ x: 0, y: 0 });
+      setActiveTool('move');
       setMaskVersion((v) => v + 1);
       onNotify(
         engine === 'offline-fallback'
-          ? 'Background removed using offline edge detector'
-          : `Background removed with ${AI_MODEL_OPTIONS.find((m) => m.id === engine)?.label.split(' (')[0] || 'AI'} precision`
+          ? 'Background removed (offline mode)'
+          : `Background removed (${AI_MODEL_OPTIONS.find((m) => m.id === engine)?.label.split(' (')[0] || 'AI'})`
       );
     } catch {
       onNotify('Background removal failed. Please try again.');
     } finally {
       setIsProcessing(false);
-      window.setTimeout(() => setProgress(null), 600);
+      window.setTimeout(() => setProgress(null), 450);
     }
   };
 
-  // One-click color button: sets color AND automatically removes background if not yet done!
+  // One-click color button: sets color instantaneously if cutout exists, or auto-removes BG first!
   const handleSelectBgColor = (hex: string) => {
     setBgHex(hex);
     if (photo && !hasCutout && !isProcessing) {
@@ -410,8 +483,10 @@ export const AiBackgroundStudio: React.FC<AiBackgroundStudioProps> = ({
       setPhoto(loaded.imageData);
       setPhotoName(loaded.name);
       setHasCutout(false);
+      setSubjectOffset({ x: 0, y: 0 });
       setUsedEngine(null);
       maskCanvasRef.current = null;
+      cutoutCanvasRef.current = null;
       maskHistoryRef.current = [];
       maskHistoryIdxRef.current = -1;
       setCanUndo(false);
@@ -429,9 +504,10 @@ export const AiBackgroundStudio: React.FC<AiBackgroundStudioProps> = ({
     const dh = photo.height * zoom;
     const left = rect.left + rect.width / 2 + pan.x - dw / 2;
     const top = rect.top + rect.height / 2 + pan.y - dh / 2;
+    // Account for current subject offset so Keep/Erase brush always paints the exact right pixel!
     return {
-      x: ((clientX - left) / dw) * photo.width,
-      y: ((clientY - top) / dh) * photo.height,
+      x: ((clientX - left) / dw) * photo.width - subjectOffset.x,
+      y: ((clientY - top) / dh) * photo.height - subjectOffset.y,
     };
   };
 
@@ -485,13 +561,17 @@ export const AiBackgroundStudio: React.FC<AiBackgroundStudioProps> = ({
 
   const handlePointerDown = (e: React.PointerEvent) => {
     if (!photo) return;
-    if (activeTool === 'pan' || !hasCutout || isSpaceRef.current || e.button === 1) {
+
+    // Middle-click, Space+drag, no cutout yet, or Pan tool -> pan the viewport
+    if (e.button === 1 || isSpaceRef.current || !hasCutout || activeTool === 'pan' || holdOriginal) {
       dragRef.current = {
         mode: 'pan',
         startClientX: e.clientX,
         startClientY: e.clientY,
         startPanX: pan.x,
         startPanY: pan.y,
+        startObjX: subjectOffset.x,
+        startObjY: subjectOffset.y,
         lastImgX: 0,
         lastImgY: 0,
         painted: false,
@@ -500,6 +580,25 @@ export const AiBackgroundStudio: React.FC<AiBackgroundStudioProps> = ({
       return;
     }
 
+    // Move tool -> drag ONLY the separated foreground cutout freely above the background!
+    if (activeTool === 'move') {
+      dragRef.current = {
+        mode: 'move',
+        startClientX: e.clientX,
+        startClientY: e.clientY,
+        startPanX: pan.x,
+        startPanY: pan.y,
+        startObjX: subjectOffset.x,
+        startObjY: subjectOffset.y,
+        lastImgX: 0,
+        lastImgY: 0,
+        painted: false,
+      };
+      (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+      return;
+    }
+
+    // Keep / Erase touch-up brush
     const pt = clientToImageCoords(e.clientX, e.clientY);
     if (!pt) return;
     dragRef.current = {
@@ -508,6 +607,8 @@ export const AiBackgroundStudio: React.FC<AiBackgroundStudioProps> = ({
       startClientY: e.clientY,
       startPanX: pan.x,
       startPanY: pan.y,
+      startObjX: subjectOffset.x,
+      startObjY: subjectOffset.y,
       lastImgX: pt.x,
       lastImgY: pt.y,
       painted: true,
@@ -525,6 +626,13 @@ export const AiBackgroundStudio: React.FC<AiBackgroundStudioProps> = ({
       setPan({
         x: dragRef.current.startPanX + (e.clientX - dragRef.current.startClientX),
         y: dragRef.current.startPanY + (e.clientY - dragRef.current.startClientY),
+      });
+    } else if (dragRef.current.mode === 'move') {
+      const dxImg = (e.clientX - dragRef.current.startClientX) / Math.max(0.05, zoom);
+      const dyImg = (e.clientY - dragRef.current.startClientY) / Math.max(0.05, zoom);
+      setSubjectOffset({
+        x: Math.round(dragRef.current.startObjX + dxImg),
+        y: Math.round(dragRef.current.startObjY + dyImg),
       });
     } else if (dragRef.current.mode === 'paint' && (activeTool === 'keep' || activeTool === 'erase')) {
       const pt = clientToImageCoords(e.clientX, e.clientY);
@@ -544,27 +652,62 @@ export const AiBackgroundStudio: React.FC<AiBackgroundStudioProps> = ({
     dragRef.current.painted = false;
   };
 
-  const buildFinalImage = (): ImageData | null => {
+  /**
+   * Builds the full-resolution final composite with exact movable subjectOffset baked in.
+   */
+  const buildFinalCanvas = (): HTMLCanvasElement | null => {
     if (!photo) return null;
-    if (!hasCutout) return new ImageData(new Uint8ClampedArray(photo.data), photo.width, photo.height);
-    const fullAlpha = readMaskAlpha(photo.width, photo.height);
-    if (!fullAlpha) return photo;
-    return compositeAiResult(photo, fullAlpha, refine, bgHex, 1);
+    const out = document.createElement('canvas');
+    out.width = photo.width;
+    out.height = photo.height;
+    const ctx = out.getContext('2d');
+    if (!ctx) return null;
+
+    if (!hasCutout) {
+      ctx.putImageData(photo, 0, 0);
+      return out;
+    }
+
+    if (bgHex !== 'transparent') {
+      ctx.fillStyle = bgHex;
+      ctx.fillRect(0, 0, photo.width, photo.height);
+    }
+
+    // Ensure full-res cutout is fresh before exporting/applying
+    let sourceCutout = cutoutCanvasRef.current;
+    if (!sourceCutout || !cutoutFullResRef.current) {
+      const fullAlpha = readMaskAlpha(photo.width, photo.height);
+      if (fullAlpha) {
+        const fullImg = buildSubjectCutout(photo, fullAlpha, refine, 1);
+        putCutoutToCache(fullImg, true);
+        sourceCutout = cutoutCanvasRef.current;
+      }
+    }
+
+    if (sourceCutout) {
+      ctx.imageSmoothingEnabled = true;
+      ctx.imageSmoothingQuality = 'high';
+      ctx.drawImage(sourceCutout, subjectOffset.x, subjectOffset.y, photo.width, photo.height);
+    }
+    return out;
+  };
+
+  const buildFinalImage = (): ImageData | null => {
+    const out = buildFinalCanvas();
+    if (!out) return null;
+    return out.getContext('2d')?.getImageData(0, 0, out.width, out.height) || null;
   };
 
   const handleExport = () => {
-    const res = buildFinalImage();
-    if (!res) return;
-    const out = document.createElement('canvas');
-    out.width = res.width;
-    out.height = res.height;
-    out.getContext('2d')?.putImageData(res, 0, 0);
+    const out = buildFinalCanvas();
+    if (!out) return;
     const clean = photoName.replace(/\.[^.]+$/, '') || 'photo';
     onExportCanvas(out, `${clean}-ai-bg`);
   };
 
   const displayW = photo ? Math.max(1, photo.width * zoom) : 0;
   const displayH = photo ? Math.max(1, photo.height * zoom) : 0;
+  const isOffset = subjectOffset.x !== 0 || subjectOffset.y !== 0;
 
   return (
     <div className="flex-1 min-h-0 flex overflow-hidden bg-slate-200 dark:bg-[#1e1e1e]">
@@ -626,7 +769,7 @@ export const AiBackgroundStudio: React.FC<AiBackgroundStudioProps> = ({
                 <div className="h-1.5 w-full rounded-full bg-slate-300 dark:bg-[#1b1b1b] overflow-hidden">
                   <div
                     className="h-full bg-blue-500 transition-all duration-150"
-                    style={{ width: `${Math.max(4, progress.percent)}%` }}
+                    style={{ width: `${Math.max(6, progress.percent)}%` }}
                   />
                 </div>
                 <div className="text-[10px] text-slate-600 dark:text-[#b4b4b4]">
@@ -651,9 +794,21 @@ export const AiBackgroundStudio: React.FC<AiBackgroundStudioProps> = ({
                   ))}
                 </select>
               </div>
-              <p className="text-[10px] text-slate-500 dark:text-[#9c9c9c]">
-                {AI_MODEL_OPTIONS.find((m) => m.id === modelQuality)?.shortDesc}
-              </p>
+              <div className="flex items-center justify-between text-[10px] text-slate-500 dark:text-[#9c9c9c]">
+                <span className="truncate">
+                  {AI_MODEL_OPTIONS.find((m) => m.id === modelQuality)?.shortDesc}
+                </span>
+                {modelWarmState === 'ready' && (
+                  <span className="text-emerald-600 dark:text-emerald-400 font-medium shrink-0">
+                    Ready
+                  </span>
+                )}
+                {modelWarmState === 'warming' && (
+                  <span className="text-blue-600 dark:text-blue-400 shrink-0">
+                    Preloading...
+                  </span>
+                )}
+              </div>
             </div>
             {usedEngine === 'offline-fallback' && (
               <p className="text-[10px] leading-snug text-amber-700 dark:text-amber-300 bg-amber-100/70 dark:bg-amber-950/40 border border-amber-300 dark:border-amber-800/60 rounded-[2px] px-2 py-1">
@@ -662,7 +817,7 @@ export const AiBackgroundStudio: React.FC<AiBackgroundStudioProps> = ({
             )}
           </div>
 
-          {/* Solid Background Color Picker — Clicking any color auto-removes BG if not yet done */}
+          {/* Solid Background Color Picker — Instant 60fps swap once cutout exists */}
           <div className="space-y-2 pt-2 border-t border-slate-300 dark:border-[#3c3c3c]">
             <div className="text-[11px] font-semibold text-slate-800 dark:text-[#ececec]">
               Background Color
@@ -684,7 +839,9 @@ export const AiBackgroundStudio: React.FC<AiBackgroundStudioProps> = ({
                   >
                     <span
                       className={`w-3.5 h-3.5 rounded-[2px] border border-slate-400 shrink-0 ${
-                        sw.hex === 'transparent' ? 'bg-[conic-gradient(#cbd5e1_25%,#fff_0_50%,#cbd5e1_0_75%,#fff_0)] bg-[length:8px_8px]' : ''
+                        sw.hex === 'transparent'
+                          ? 'bg-[conic-gradient(#cbd5e1_25%,#fff_0_50%,#cbd5e1_0_75%,#fff_0)] bg-[length:8px_8px]'
+                          : ''
                       }`}
                       style={sw.hex === 'transparent' ? undefined : { backgroundColor: sw.hex }}
                     />
@@ -712,9 +869,23 @@ export const AiBackgroundStudio: React.FC<AiBackgroundStudioProps> = ({
 
           {/* Edge Refinement Sliders */}
           <div className={`space-y-3 pt-2 border-t border-slate-300 dark:border-[#3c3c3c] ${!hasCutout ? 'opacity-50 pointer-events-none' : ''}`}>
-            <div className="text-[11px] font-semibold text-slate-800 dark:text-[#ececec]">
-              Refine Edges
+            <div className="flex items-center justify-between">
+              <div className="text-[11px] font-semibold text-slate-800 dark:text-[#ececec]">
+                Refine Edges
+              </div>
             </div>
+
+            <label className="flex items-center justify-between gap-2 text-[11px] text-slate-700 dark:text-[#dcdcdc] cursor-pointer py-0.5">
+              <span>Keep Inside Solid (Logos & Text)</span>
+              <input
+                type="checkbox"
+                checked={refine.protectInterior}
+                onChange={(e) =>
+                  setRefine((prev) => ({ ...prev, protectInterior: e.target.checked }))
+                }
+                className="accent-blue-600"
+              />
+            </label>
 
             <div className="space-y-1">
               <div className="flex items-center justify-between text-[11px]">
@@ -728,7 +899,7 @@ export const AiBackgroundStudio: React.FC<AiBackgroundStudioProps> = ({
                 step={1}
                 value={refine.matteClean}
                 onPointerDown={() => { isSlidingRef.current = true; }}
-                onPointerUp={() => { isSlidingRef.current = false; scheduleFullRes(); }}
+                onPointerUp={() => { isSlidingRef.current = false; scheduleFullResCutout(); }}
                 onChange={(e) => setRefine((prev) => ({ ...prev, matteClean: Number(e.target.value) }))}
                 className="studio-slider w-full block"
               />
@@ -746,7 +917,7 @@ export const AiBackgroundStudio: React.FC<AiBackgroundStudioProps> = ({
                 step={1}
                 value={refine.decontaminate}
                 onPointerDown={() => { isSlidingRef.current = true; }}
-                onPointerUp={() => { isSlidingRef.current = false; scheduleFullRes(); }}
+                onPointerUp={() => { isSlidingRef.current = false; scheduleFullResCutout(); }}
                 onChange={(e) => setRefine((prev) => ({ ...prev, decontaminate: Number(e.target.value) }))}
                 className="studio-slider w-full block"
               />
@@ -764,7 +935,7 @@ export const AiBackgroundStudio: React.FC<AiBackgroundStudioProps> = ({
                 step={1}
                 value={refine.expand}
                 onPointerDown={() => { isSlidingRef.current = true; }}
-                onPointerUp={() => { isSlidingRef.current = false; scheduleFullRes(); }}
+                onPointerUp={() => { isSlidingRef.current = false; scheduleFullResCutout(); }}
                 onChange={(e) => setRefine((prev) => ({ ...prev, expand: Number(e.target.value) }))}
                 className="studio-slider w-full block"
               />
@@ -782,18 +953,18 @@ export const AiBackgroundStudio: React.FC<AiBackgroundStudioProps> = ({
                 step={0.2}
                 value={refine.feather}
                 onPointerDown={() => { isSlidingRef.current = true; }}
-                onPointerUp={() => { isSlidingRef.current = false; scheduleFullRes(); }}
+                onPointerUp={() => { isSlidingRef.current = false; scheduleFullResCutout(); }}
                 onChange={(e) => setRefine((prev) => ({ ...prev, feather: Number(e.target.value) }))}
                 className="studio-slider w-full block"
               />
             </div>
           </div>
 
-          {/* Touch-Up Brush */}
+          {/* Separate Subject Move + Pan + Keep/Erase Touch-Up */}
           <div className={`space-y-2 pt-2 border-t border-slate-300 dark:border-[#3c3c3c] ${!hasCutout ? 'opacity-50 pointer-events-none' : ''}`}>
             <div className="flex items-center justify-between">
               <span className="text-[11px] font-semibold text-slate-800 dark:text-[#ececec]">
-                Touch-Up Brush
+                Move & Touch-Up
               </span>
               <div className="flex items-center gap-1">
                 <button
@@ -816,23 +987,38 @@ export const AiBackgroundStudio: React.FC<AiBackgroundStudioProps> = ({
                 </button>
               </div>
             </div>
-            <div className="grid grid-cols-3 gap-1">
+            <div className="grid grid-cols-4 gap-1">
+              <button
+                type="button"
+                onClick={() => setActiveTool('move')}
+                title="Move cut-out subject freely over background"
+                className={`flex flex-col items-center justify-center gap-0.5 py-1.5 rounded-[2px] border text-[10px] cursor-pointer ${
+                  activeTool === 'move'
+                    ? 'bg-blue-600 border-blue-600 text-white'
+                    : 'bg-white dark:bg-[#353535] border-slate-300 dark:border-[#4a4a4a] text-slate-700 dark:text-[#e0e0e0]'
+                }`}
+              >
+                <Move className="w-3 h-3" />
+                Move
+              </button>
               <button
                 type="button"
                 onClick={() => setActiveTool('pan')}
-                className={`flex items-center justify-center gap-1 py-1.5 rounded-[2px] border text-[11px] cursor-pointer ${
+                title="Pan zoomed view (or hold Space)"
+                className={`flex flex-col items-center justify-center gap-0.5 py-1.5 rounded-[2px] border text-[10px] cursor-pointer ${
                   activeTool === 'pan'
                     ? 'bg-blue-600 border-blue-600 text-white'
                     : 'bg-white dark:bg-[#353535] border-slate-300 dark:border-[#4a4a4a] text-slate-700 dark:text-[#e0e0e0]'
                 }`}
               >
                 <Hand className="w-3 h-3" />
-                Move
+                Pan
               </button>
               <button
                 type="button"
                 onClick={() => setActiveTool('keep')}
-                className={`flex items-center justify-center gap-1 py-1.5 rounded-[2px] border text-[11px] cursor-pointer ${
+                title="Restore subject pixels"
+                className={`flex flex-col items-center justify-center gap-0.5 py-1.5 rounded-[2px] border text-[10px] cursor-pointer ${
                   activeTool === 'keep'
                     ? 'bg-blue-600 border-blue-600 text-white'
                     : 'bg-white dark:bg-[#353535] border-slate-300 dark:border-[#4a4a4a] text-slate-700 dark:text-[#e0e0e0]'
@@ -844,7 +1030,8 @@ export const AiBackgroundStudio: React.FC<AiBackgroundStudioProps> = ({
               <button
                 type="button"
                 onClick={() => setActiveTool('erase')}
-                className={`flex items-center justify-center gap-1 py-1.5 rounded-[2px] border text-[11px] cursor-pointer ${
+                title="Erase unwanted background spots"
+                className={`flex flex-col items-center justify-center gap-0.5 py-1.5 rounded-[2px] border text-[10px] cursor-pointer ${
                   activeTool === 'erase'
                     ? 'bg-blue-600 border-blue-600 text-white'
                     : 'bg-white dark:bg-[#353535] border-slate-300 dark:border-[#4a4a4a] text-slate-700 dark:text-[#e0e0e0]'
@@ -854,21 +1041,40 @@ export const AiBackgroundStudio: React.FC<AiBackgroundStudioProps> = ({
                 Erase
               </button>
             </div>
-            <div className="space-y-1">
-              <div className="flex items-center justify-between text-[11px]">
-                <span className="text-slate-700 dark:text-[#dcdcdc]">Brush Size</span>
-                <span className="tabular-nums text-slate-500 dark:text-[#a8a8a8]">{brushSize} px</span>
+
+            {(activeTool === 'keep' || activeTool === 'erase') && (
+              <div className="space-y-1">
+                <div className="flex items-center justify-between text-[11px]">
+                  <span className="text-slate-700 dark:text-[#dcdcdc]">Brush Size</span>
+                  <span className="tabular-nums text-slate-500 dark:text-[#a8a8a8]">{brushSize} px</span>
+                </div>
+                <input
+                  type="range"
+                  min={6}
+                  max={260}
+                  step={2}
+                  value={brushSize}
+                  onChange={(e) => setBrushSize(Number(e.target.value))}
+                  className="studio-slider w-full block"
+                />
               </div>
-              <input
-                type="range"
-                min={6}
-                max={260}
-                step={2}
-                value={brushSize}
-                onChange={(e) => setBrushSize(Number(e.target.value))}
-                className="studio-slider w-full block"
-              />
-            </div>
+            )}
+
+            {hasCutout && isOffset && (
+              <div className="flex items-center justify-between text-[10px] text-slate-600 dark:text-[#b4b4b4]">
+                <span className="tabular-nums">
+                  Offset: {subjectOffset.x}, {subjectOffset.y} px
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setSubjectOffset({ x: 0, y: 0 })}
+                  className="flex items-center gap-1 text-blue-600 dark:text-blue-400 hover:underline cursor-pointer"
+                >
+                  <Crosshair className="w-3 h-3" />
+                  Center
+                </button>
+              </div>
+            )}
           </div>
         </div>
 
@@ -892,6 +1098,7 @@ export const AiBackgroundStudio: React.FC<AiBackgroundStudioProps> = ({
               disabled={!photo}
               onClick={() => {
                 setRefine({ ...DEFAULT_AI_REFINE });
+                setSubjectOffset({ x: 0, y: 0 });
                 if (photo && maskHistoryRef.current[0]) {
                   maskHistoryIdxRef.current = 0;
                   writeMaskAlpha(maskHistoryRef.current[0], photo.width, photo.height);
@@ -950,9 +1157,26 @@ export const AiBackgroundStudio: React.FC<AiBackgroundStudioProps> = ({
           <div className="h-8 px-3 bg-slate-200/80 dark:bg-[#262626] border-b border-slate-300 dark:border-[#1a1a1a] flex items-center justify-between text-[11px] shrink-0">
             <span className="truncate text-slate-600 dark:text-zinc-300">
               {photoName} · {photo.width} × {photo.height} px
-              {holdOriginal ? ' · Showing Original' : hasCutout ? ' · Background Removed' : ''}
+              {holdOriginal
+                ? ' · Showing Original'
+                : hasCutout
+                ? activeTool === 'move'
+                  ? ' · Drag subject to move freely'
+                  : ' · Background Removed'
+                : ''}
             </span>
             <div className="flex items-center gap-1 shrink-0">
+              {hasCutout && isOffset && (
+                <button
+                  type="button"
+                  onClick={() => setSubjectOffset({ x: 0, y: 0 })}
+                  className="flex items-center gap-1 px-1.5 py-0.5 rounded-[2px] text-blue-600 dark:text-blue-400 hover:bg-slate-300 dark:hover:bg-[#3c3c3c] cursor-pointer"
+                  title="Center subject"
+                >
+                  <Crosshair className="w-3 h-3" />
+                  Center
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => setZoom((z) => Math.max(MIN_ZOOM, Number((z * 0.8).toFixed(4))))}
@@ -1019,8 +1243,10 @@ export const AiBackgroundStudio: React.FC<AiBackgroundStudioProps> = ({
           className={`relative flex-1 overflow-hidden bg-slate-200 dark:bg-[#191919] flex items-center justify-center select-none touch-none ${
             !photo
               ? ''
-              : activeTool === 'pan' || !hasCutout || isSpaceRef.current || holdOriginal
+              : !hasCutout || activeTool === 'pan' || isSpaceRef.current || holdOriginal
               ? 'cursor-grab active:cursor-grabbing'
+              : activeTool === 'move'
+              ? 'cursor-move'
               : 'cursor-none'
           } ${isDraggingFile ? 'ring-2 ring-inset ring-blue-500' : ''}`}
         >
@@ -1033,7 +1259,7 @@ export const AiBackgroundStudio: React.FC<AiBackgroundStudioProps> = ({
                 AI OPTION — Auto Background Remover
               </h3>
               <p className="mt-1.5 text-[12px] text-slate-600 dark:text-zinc-400 leading-relaxed">
-                Open any portrait or photo, then click White, Passport Blue, or any solid color to automatically remove complex backgrounds offline with no API key.
+                Open any portrait or document photo, then click any color to remove the background cleanly. Drag the cut-out subject freely over the background.
               </p>
               <button
                 type="button"
@@ -1062,7 +1288,7 @@ export const AiBackgroundStudio: React.FC<AiBackgroundStudioProps> = ({
           )}
 
           {/* Brush Cursor Ring for Keep/Erase */}
-          {photo && hasCutout && cursorInfo && activeTool !== 'pan' && !isSpaceRef.current && !holdOriginal && (
+          {photo && hasCutout && cursorInfo && (activeTool === 'keep' || activeTool === 'erase') && !isSpaceRef.current && !holdOriginal && (
             <div
               className="pointer-events-none absolute rounded-full border border-white ring-1 ring-black/65"
               style={{
