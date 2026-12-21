@@ -45,7 +45,9 @@ export const StatusBar: React.FC<StatusBarProps> = ({
       ? 'High Pass Photo'
       : studioMode === 'cameraraw'
       ? 'Camera Raw'
-      : 'AI OPTION';
+      : studioMode === 'ai'
+      ? 'BG Remove'
+      : 'Image Upgrade';
 
   const wMm = hasImage ? fromPixels(width, 'mm', dpi) : 0;
   const hMm = hasImage ? fromPixels(height, 'mm', dpi) : 0;

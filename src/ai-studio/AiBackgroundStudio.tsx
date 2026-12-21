@@ -36,6 +36,7 @@ import {
 interface AiBackgroundStudioProps {
   sourceImage: ImageData | null;
   fileName: string;
+  onRegisterPhoto?: (img: ImageData, name: string, replaceActive?: boolean) => void;
   onApplyToEditor: (result: ImageData, label: string) => void;
   onSendToPassport: (result: ImageData) => void;
   onExportCanvas: (canvas: HTMLCanvasElement, defaultName: string) => void;
@@ -63,6 +64,7 @@ const MAX_MASK_HISTORY = 20;
 export const AiBackgroundStudio: React.FC<AiBackgroundStudioProps> = ({
   sourceImage,
   fileName,
+  onRegisterPhoto,
   onApplyToEditor,
   onSendToPassport,
   onExportCanvas,
@@ -480,6 +482,7 @@ export const AiBackgroundStudio: React.FC<AiBackgroundStudioProps> = ({
   const handleImportFile = async (file: File) => {
     try {
       const loaded = await loadFileToImageData(file);
+      lastSourceRef.current = loaded.imageData;
       setPhoto(loaded.imageData);
       setPhotoName(loaded.name);
       setHasCutout(false);
@@ -491,7 +494,8 @@ export const AiBackgroundStudio: React.FC<AiBackgroundStudioProps> = ({
       maskHistoryIdxRef.current = -1;
       setCanUndo(false);
       setCanRedo(false);
-      onNotify(`Loaded ${loaded.name} in AI OPTION`);
+      onRegisterPhoto?.(loaded.imageData, loaded.name, false);
+      onNotify(`Loaded ${loaded.name} in BG Remove`);
     } catch {
       onNotify('Failed to open image file');
     }
@@ -723,13 +727,13 @@ export const AiBackgroundStudio: React.FC<AiBackgroundStudioProps> = ({
         }}
       />
 
-      {/* Left AI OPTION Control Sidebar */}
+      {/* Left BG Remove Control Sidebar */}
       <aside className="w-[288px] shrink-0 bg-slate-100 dark:bg-[#2b2b2b] border-r border-slate-300 dark:border-[#1c1c1c] flex flex-col select-none">
         {/* Header */}
         <div className="h-11 px-3 border-b border-slate-300 dark:border-[#1f1f1f] flex items-center justify-between gap-2 shrink-0">
           <div className="flex items-center gap-1.5 min-w-0">
             <Sparkles className="w-4 h-4 text-blue-500 shrink-0" />
-            <h2 className="text-[13px] font-semibold truncate">AI OPTION</h2>
+            <h2 className="text-[13px] font-semibold truncate">BG Remove</h2>
           </div>
           <button
             type="button"
@@ -1256,7 +1260,7 @@ export const AiBackgroundStudio: React.FC<AiBackgroundStudioProps> = ({
                 <Sparkles className="w-6 h-6" />
               </div>
               <h3 className="text-[16px] font-semibold text-slate-900 dark:text-zinc-100">
-                AI OPTION — Auto Background Remover
+                BG Remove — Auto Background Remover
               </h3>
               <p className="mt-1.5 text-[12px] text-slate-600 dark:text-zinc-400 leading-relaxed">
                 Open any portrait or document photo, then click any color to remove the background cleanly. Drag the cut-out subject freely over the background.

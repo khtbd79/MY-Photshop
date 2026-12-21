@@ -80,7 +80,8 @@ const STUDIO_MODES: Array<{ id: StudioMode; label: string }> = [
   { id: 'editor', label: 'Editor' },
   { id: 'passport', label: 'Passport photo' },
   { id: 'cameraraw', label: 'Camera Raw' },
-  { id: 'ai', label: 'AI OPTION' },
+  { id: 'ai', label: 'BG Remove' },
+  { id: 'upgrade', label: 'Image Upgrade' },
 ];
 
 export const TopToolbar: React.FC<TopToolbarProps> = ({
@@ -286,7 +287,8 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
         { label: 'Passport photo', onClick: () => onChangeMode('passport') },
         { label: 'High Pass Photo', onClick: () => onChangeMode('highpass') },
         { label: 'Camera Raw', onClick: () => onChangeMode('cameraraw') },
-        { label: 'AI OPTION', onClick: () => onChangeMode('ai') },
+        { label: 'BG Remove', onClick: () => onChangeMode('ai') },
+        { label: 'Image Upgrade', onClick: () => onChangeMode('upgrade') },
         { separator: true },
         { label: 'Settings...', onClick: onOpenSettings },
       ],

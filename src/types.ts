@@ -1,4 +1,4 @@
-export type StudioMode = 'editor' | 'passport' | 'highpass' | 'cameraraw' | 'ai';
+export type StudioMode = 'editor' | 'passport' | 'highpass' | 'cameraraw' | 'ai' | 'upgrade';
 
 export type ToolId =
   | 'move'

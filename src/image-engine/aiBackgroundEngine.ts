@@ -22,10 +22,10 @@ export interface AiRefineParams {
 }
 
 export const DEFAULT_AI_REFINE: AiRefineParams = {
-  feather: 0.0,
+  feather: 0.4,
   expand: 0,
-  matteClean: 12,
-  decontaminate: 85,
+  matteClean: 8,
+  decontaminate: 75,
   protectInterior: true,
 };
 
@@ -1028,7 +1028,7 @@ export function compositeAiResult(
   const isTransparent = bgHex === 'transparent';
   const [targetR, targetG, targetB] = isTransparent ? [0, 0, 0] : hexToRgbTuple(bgHex);
   const decontam = Math.max(0, Math.min(1, refine.decontaminate / 100));
-  const fringeRingPx = Math.max(3, Math.round(4.5 * Math.max(0.65, scale)));
+  const fringeRingPx = Math.max(2, Math.round(3.0 * Math.max(0.65, scale)));
   const fringeRing = decontam > 0
     ? buildOuterFringeMask(alpha, width, height, fringeRingPx)
     : null;
@@ -1065,14 +1065,26 @@ export function compositeAiResult(
       let fg = data[p + 1];
       let fb = data[p + 2];
 
-      // Studio-grade color-line decontamination + spill-alpha removal:
+      // Studio-grade color-line decontamination + ear/skin-safe halo removal:
       // - Destroys sky-blue / green / white halos trapped behind gray hair & collars
-      // - Protects vibrant logo borders (yellow/gold/red/blue off the Fg->Bg color line)
+      // - Protects warm skin/ear rims from being eaten into by gold/tan/red curtains or dark hair smear
       if (decontam > 0 && fringeRing && fringeRing[i]) {
-        let fgR = 0, fgG = 0, fgB = 0, fgCount = 0;
+        const curLum = 0.299 * fr + 0.587 * fg + 0.114 * fb;
+        const curCb = 128 - 0.168736 * fr - 0.331264 * fg + 0.5 * fb;
+        const curCr = 128 + 0.5 * fr - 0.418688 * fg - 0.081312 * fb;
+        const isSkinPixel =
+          fr > fg + 5 &&
+          fr > fb + 10 &&
+          curLum > 52 &&
+          curCb >= 88 &&
+          curCb <= 130 &&
+          curCr >= 132 &&
+          curCr <= 176;
+
+        let fgR = 0, fgG = 0, fgB = 0, fgW = 0;
         let bgR = 0, bgG = 0, bgB = 0, bgCount = 0;
 
-        const rad = 8;
+        const rad = 6;
         const y0 = y - rad < 0 ? 0 : y - rad;
         const y1 = y + rad >= height ? height - 1 : y + rad;
         const x0 = x - rad < 0 ? 0 : x - rad;
@@ -1085,10 +1097,20 @@ export function compositeAiResult(
             const np = ni * 4;
             const na = alpha[ni];
             if (na >= 242 && !fringeRing[ni]) {
-              fgR += data[np];
-              fgG += data[np + 1];
-              fgB += data[np + 2];
-              fgCount++;
+              const sr = data[np];
+              const sg = data[np + 1];
+              const sb = data[np + 2];
+              // Avoid smearing dark black hair color onto bright skin/ear rims or white collars!
+              let w = 1;
+              if (isSkinPixel) {
+                const sLum = 0.299 * sr + 0.587 * sg + 0.114 * sb;
+                const dLum = Math.abs(sLum - curLum);
+                w = dLum > 65 ? 0.1 : dLum > 35 ? 0.45 : 1.0;
+              }
+              fgR += sr * w;
+              fgG += sg * w;
+              fgB += sb * w;
+              fgW += w;
             } else if (na <= 16) {
               bgR += data[np];
               bgG += data[np + 1];
@@ -1099,8 +1121,8 @@ export function compositeAiResult(
         }
 
         // Fallback wider search for clean interior color on thin hair strands
-        if (fgCount === 0) {
-          const radWide = 13;
+        if (fgW < 0.5) {
+          const radWide = 11;
           const y0W = y - radWide < 0 ? 0 : y - radWide;
           const y1W = y + radWide >= height ? height - 1 : y + radWide;
           const x0W = x - radWide < 0 ? 0 : x - radWide;
@@ -1114,17 +1136,18 @@ export function compositeAiResult(
                 fgR += data[np];
                 fgG += data[np + 1];
                 fgB += data[np + 2];
-                fgCount++;
+                fgW += 1;
               }
             }
           }
         }
 
-        const meanFgR = fgCount > 0 ? fgR / fgCount : fr;
-        const meanFgG = fgCount > 0 ? fgG / fgCount : fg;
-        const meanFgB = fgCount > 0 ? fgB / fgCount : fb;
+        const meanFgR = fgW > 0 ? fgR / fgW : fr;
+        const meanFgG = fgW > 0 ? fgG / fgW : fg;
+        const meanFgB = fgW > 0 ? fgB / fgW : fb;
+        const meanFgLum = 0.299 * meanFgR + 0.587 * meanFgG + 0.114 * meanFgB;
 
-        if (bgCount > 0 && fgCount > 0) {
+        if (bgCount > 0 && fgW > 0) {
           const meanBgR = bgR / bgCount;
           const meanBgG = bgG / bgCount;
           const meanBgB = bgB / bgCount;
@@ -1135,7 +1158,7 @@ export function compositeAiResult(
           const spanSq = vx * vx + vy * vy + vz * vz;
           const dSpan = Math.sqrt(spanSq);
 
-          if (dSpan > 18) {
+          if (dSpan > 22) {
             // Exact orthogonal projection onto the Foreground -> Background RGB segment
             const tRaw = ((fr - meanFgR) * vx + (fg - meanFgG) * vy + (fb - meanFgB) * vz) / spanSq;
             const tc = tRaw < 0 ? 0 : tRaw > 1 ? 1 : tRaw;
@@ -1146,47 +1169,51 @@ export function compositeAiResult(
             const dBg = Math.hypot(fr - meanBgR, fg - meanBgG, fb - meanBgB);
 
             // Vibrant logo outlines sit far off the Fg->Bg line -> onLineScore drops to 0 (protected!)
-            const onLineScore = perpDist >= 46 ? 0 : perpDist <= 14 ? 1 : (46 - perpDist) / 32;
+            const onLineScore = perpDist >= 44 ? 0 : perpDist <= 14 ? 1 : (44 - perpDist) / 30;
+            // Guard against hair->ear or gold-curtain->skin color smears
+            const lumJumpGuard = Math.abs(meanFgLum - curLum) > 70 && aByte >= 200 ? 0.2 : 1.0;
 
-            // 1) Semi-transparent fringe: closed-form unmixing + strong pull to clean hair/subject color
+            // 1) Semi-transparent fringe: closed-form unmixing + clean pull toward matching foreground color
             if (aByte < 246) {
-              const aNorm = Math.max(0.28, aByte / 255);
+              const aNorm = Math.max(0.32, aByte / 255);
               const unmixR = Math.max(0, Math.min(255, (fr - (1 - aNorm) * meanBgR) / aNorm));
               const unmixG = Math.max(0, Math.min(255, (fg - (1 - aNorm) * meanBgG) / aNorm));
               const unmixB = Math.max(0, Math.min(255, (fb - (1 - aNorm) * meanBgB) / aNorm));
 
-              const spillPush = Math.min(1, Math.max((1 - aByte / 255) * 1.15, tc * onLineScore * 1.25)) * decontam;
-              fr = unmixR * (1 - spillPush * 0.82) + meanFgR * (spillPush * 0.82);
-              fg = unmixG * (1 - spillPush * 0.82) + meanFgG * (spillPush * 0.82);
-              fb = unmixB * (1 - spillPush * 0.82) + meanFgB * (spillPush * 0.82);
-            } else if (tc > 0.2 && onLineScore > 0.25) {
-              // 2) Opaque outer rim with JPEG background spill (e.g. cyan bleed onto gray hair tips)
-              const replaceW = Math.min(0.95, tc * onLineScore * decontam * 1.2);
+              const spillPush =
+                Math.min(1, Math.max((1 - aByte / 255) * 1.1, tc * onLineScore * 1.15)) *
+                decontam *
+                lumJumpGuard;
+              fr = unmixR * (1 - spillPush * 0.78) + meanFgR * (spillPush * 0.78);
+              fg = unmixG * (1 - spillPush * 0.78) + meanFgG * (spillPush * 0.78);
+              fb = unmixB * (1 - spillPush * 0.78) + meanFgB * (spillPush * 0.78);
+            } else if (tc > 0.22 && onLineScore > 0.25 && dSpan > 48) {
+              // 2) Opaque outer rim with clear background spill (never smudges warm ear against gold curtain)
+              const replaceW = Math.min(0.88, tc * onLineScore * decontam * lumJumpGuard * 1.1);
               fr = fr * (1 - replaceW) + meanFgR * replaceW;
               fg = fg * (1 - replaceW) + meanFgG * replaceW;
               fb = fb * (1 - replaceW) + meanFgB * replaceW;
             }
 
-            // 3) Melt away nearly pure leftover background pixels trapped behind wispy hair/ears
-            if (onLineScore > 0.45 && dBg < 44) {
-              const isSemi = aByte < 252;
+            // 3) Melt away ONLY faint leftover non-skin background trapped behind wispy hair (NEVER eat ears!)
+            if (!isSkinPixel && dSpan > 55 && onLineScore > 0.5 && dBg < 40) {
               const inOuterRim = Boolean(outerRimMask && outerRimMask[i]);
-              if (isSemi && tc > 0.56) {
-                const cut = Math.min(1, ((tc - 0.56) / 0.28)) * onLineScore * decontam;
+              if (aByte < 175 && tc > 0.70) {
+                const cut = Math.min(1, (tc - 0.70) / 0.24) * onLineScore * decontam;
                 aByte = Math.round(aByte * (1 - cut));
-              } else if (inOuterRim && tc > 0.72 && dBg < 28) {
-                const cut = Math.min(0.95, ((tc - 0.72) / 0.2)) * onLineScore * decontam;
+              } else if (inOuterRim && aByte < 210 && tc > 0.80 && dBg < 24) {
+                const cut = Math.min(0.85, (tc - 0.80) / 0.16) * onLineScore * decontam;
                 aByte = Math.round(aByte * (1 - cut));
               }
             }
-          } else if (aByte < 238) {
-            const blendW = (1 - aByte / 255) * decontam * 0.55;
+          } else if (aByte < 228) {
+            const blendW = (1 - aByte / 255) * decontam * 0.45;
             fr = fr * (1 - blendW) + meanFgR * blendW;
             fg = fg * (1 - blendW) + meanFgG * blendW;
             fb = fb * (1 - blendW) + meanFgB * blendW;
           }
-        } else if (fgCount > 0 && aByte < 242) {
-          const blendW = (1 - aByte / 255) * decontam * 0.75;
+        } else if (fgW > 0 && aByte < 236 && Math.abs(meanFgLum - curLum) < 75) {
+          const blendW = (1 - aByte / 255) * decontam * 0.6;
           fr = fr * (1 - blendW) + meanFgR * blendW;
           fg = fg * (1 - blendW) + meanFgG * blendW;
           fb = fb * (1 - blendW) + meanFgB * blendW;

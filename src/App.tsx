@@ -33,6 +33,7 @@ import { PassportMaker } from './passport-maker/PassportMaker';
 import { HighPassStudio } from './highpass-studio/HighPassStudio';
 import { CameraRawStudio } from './cameraraw-studio/CameraRawStudio';
 import { AiBackgroundStudio } from './ai-studio/AiBackgroundStudio';
+import { ImageUpgradeStudio } from './upgrade-studio/ImageUpgradeStudio';
 import { PrintModal } from './printing/PrintModal';
 import { SettingsModal } from './settings/SettingsModal';
 import {
@@ -62,6 +63,13 @@ import {
 import type { AdjustmentDialogKind } from './image-engine/adjustments';
 import type { FilterDialogKind } from './image-engine/proFilters';
 import { exportCanvasToBlob, saveBlobToDisk } from './image-engine/exportUtils';
+import {
+  imageDataToPngBlob,
+  loadPersistedSession,
+  pngBlobToImageData,
+  savePersistedSession,
+  type PersistedDocEntry,
+} from './image-engine/sessionStore';
 
 const SETTINGS_KEY = 'my-photoshop-settings-v1';
 
@@ -103,6 +111,9 @@ export default function App() {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const statusTimerRef = useRef<number | null>(null);
   const preCmykImageRef = useRef<ImageData | null>(null);
+  const hasLoadedSessionRef = useRef(false);
+  const saveSessionTimerRef = useRef<number | null>(null);
+  const blobCacheRef = useRef<WeakMap<ImageData, Blob>>(new WeakMap());
 
   const [settings, setSettings] = useState<AppSettings>(loadSavedSettings);
   const [studioMode, setStudioMode] = useState<StudioMode>('editor');
@@ -111,9 +122,14 @@ export default function App() {
   // Open document tabs state
   const [documents, setDocuments] = useState<OpenDocument[]>([]);
   const [activeDocId, setActiveDocId] = useState<string | null>(null);
+  const activeDocIdRef = useRef<string | null>(null);
   const [isDirty, setIsDirty] = useState(false);
   const [pendingCloseDocId, setPendingCloseDocId] = useState<string | null>(null);
   const docCounterRef = useRef(0);
+
+  useEffect(() => {
+    activeDocIdRef.current = activeDocId;
+  }, [activeDocId]);
 
   // Active document state
   const [fileName, setFileName] = useState('Untitled.png');
@@ -291,7 +307,7 @@ export default function App() {
     isDirty,
   ]);
 
-  const applyDocToActiveState = useCallback((doc: OpenDocument) => {
+  const applyDocToActiveState = useCallback((doc: OpenDocument, preserveMode = false) => {
     setActiveDocId(doc.id);
     setFileName(doc.fileName);
     setMimeType(doc.mimeType);
@@ -314,7 +330,7 @@ export default function App() {
     setActiveFilterDialog(null);
     setPreviewImage(null);
     setActiveTool('move');
-    setStudioMode('editor');
+    if (!preserveMode) setStudioMode('editor');
   }, []);
 
   const clearActiveDocument = useCallback(() => {
@@ -384,6 +400,194 @@ export default function App() {
     },
     [buildActiveDocSnapshot, applyDocToActiveState]
   );
+
+  // Register a photo opened or AI-enhanced inside AI OPTION / Image Upgrade without leaving the studio
+  const handleRegisterStudioPhoto = useCallback(
+    (img: ImageData, name: string, replaceActive = false) => {
+      if (replaceActive && activeDocId) {
+        setBaseImage(img);
+        setIsDirty(true);
+        setDocuments((prev) =>
+          prev.map((d) => (d.id === activeDocId ? { ...d, baseImage: img, isDirty: true } : d))
+        );
+        return;
+      }
+      const currentSnap = buildActiveDocSnapshot();
+      docCounterRef.current += 1;
+      const newId = `doc-${Date.now()}-${docCounterRef.current}`;
+      const availW = Math.max(300, window.innerWidth - 72 - 276 - 64);
+      const availH = Math.max(240, window.innerHeight - 48 - 28 - 64 - 26);
+      const nextZoom = Number(Math.min(2, Math.max(0.12, Math.min(availW / img.width, availH / img.height))).toFixed(3));
+      const snap: HistorySnapshot = {
+        label: 'Open',
+        width: img.width,
+        height: img.height,
+        dpi: settings.defaultDpi,
+        imageData: cloneImageData(img),
+        adjustments: { ...DEFAULT_ADJUSTMENTS },
+        overlays: [],
+      };
+      const newDoc: OpenDocument = {
+        id: newId,
+        fileName: name,
+        mimeType: 'image/png',
+        dpi: settings.defaultDpi,
+        colorMode: 'rgb',
+        originalImage: cloneImageData(img),
+        baseImage: img,
+        preCmykImage: null,
+        adjustments: { ...DEFAULT_ADJUSTMENTS },
+        overlays: [],
+        history: [snap],
+        historyIndex: 0,
+        zoom: nextZoom,
+        pan: { x: 0, y: 0 },
+        guides: [],
+        isDirty: false,
+      };
+      setDocuments((prev) => {
+        const updated = currentSnap ? prev.map((d) => (d.id === currentSnap.id ? currentSnap : d)) : prev;
+        return [...updated, newDoc];
+      });
+      applyDocToActiveState(newDoc, true);
+    },
+    [activeDocId, buildActiveDocSnapshot, settings.defaultDpi, applyDocToActiveState]
+  );
+
+  // Restore open photos, active tab, and workspace mode once on startup from IndexedDB
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      try {
+        const saved = await loadPersistedSession();
+        if (cancelled || !saved) return;
+        if (saved.rulerUnit) setRulerUnit(saved.rulerUnit);
+        if (saved.studioMode) setStudioMode(saved.studioMode);
+        if (saved.docs.length > 0 && !activeDocIdRef.current) {
+          const restored: OpenDocument[] = [];
+          for (const entry of saved.docs) {
+            try {
+              const baseImg = await pngBlobToImageData(entry.baseBlob);
+              const origImg = entry.originalBlob
+                ? await pngBlobToImageData(entry.originalBlob)
+                : cloneImageData(baseImg);
+              blobCacheRef.current.set(baseImg, entry.baseBlob);
+              blobCacheRef.current.set(origImg, entry.originalBlob || entry.baseBlob);
+              const availW = Math.max(300, window.innerWidth - 72 - 276 - 64);
+              const availH = Math.max(240, window.innerHeight - 48 - 28 - 64 - 26);
+              const nextZoom = Number(
+                Math.min(2, Math.max(0.12, Math.min(availW / baseImg.width, availH / baseImg.height))).toFixed(3)
+              );
+              const snap: HistorySnapshot = {
+                label: 'Restored',
+                width: baseImg.width,
+                height: baseImg.height,
+                dpi: entry.meta.dpi,
+                imageData: cloneImageData(baseImg),
+                adjustments: { ...entry.meta.adjustments },
+                overlays: entry.meta.overlays.map((o) => ({ ...o })),
+              };
+              restored.push({
+                id: entry.meta.id,
+                fileName: entry.meta.fileName,
+                mimeType: entry.meta.mimeType,
+                dpi: entry.meta.dpi,
+                colorMode: entry.meta.colorMode,
+                originalImage: origImg,
+                baseImage: baseImg,
+                preCmykImage: null,
+                adjustments: { ...entry.meta.adjustments },
+                overlays: entry.meta.overlays.map((o) => ({ ...o })),
+                history: [snap],
+                historyIndex: 0,
+                zoom: nextZoom,
+                pan: { x: 0, y: 0 },
+                guides: entry.meta.guides.map((g) => ({ ...g })),
+                isDirty: entry.meta.isDirty,
+              });
+            } catch {
+              // Skip any corrupted entry
+            }
+          }
+          if (!cancelled && restored.length > 0 && !activeDocIdRef.current) {
+            setDocuments(restored);
+            const active = restored.find((d) => d.id === saved.activeDocId) || restored[0];
+            applyDocToActiveState(active, true);
+          }
+        }
+      } finally {
+        hasLoadedSessionRef.current = true;
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // Debounced non-blocking auto-save of open documents & active studio mode to IndexedDB
+  useEffect(() => {
+    if (!hasLoadedSessionRef.current) return;
+    if (saveSessionTimerRef.current !== null) {
+      window.clearTimeout(saveSessionTimerRef.current);
+    }
+    saveSessionTimerRef.current = window.setTimeout(() => {
+      saveSessionTimerRef.current = null;
+      const activeSnap = buildActiveDocSnapshot();
+      const mergedDocs = activeSnap
+        ? documents.map((d) => (d.id === activeSnap.id ? activeSnap : d))
+        : documents;
+
+      void (async () => {
+        const docsToSave: PersistedDocEntry[] = [];
+        for (const doc of mergedDocs) {
+          try {
+            let baseBlob = blobCacheRef.current.get(doc.baseImage);
+            if (!baseBlob) {
+              baseBlob = await imageDataToPngBlob(doc.baseImage);
+              blobCacheRef.current.set(doc.baseImage, baseBlob);
+            }
+            let originalBlob = blobCacheRef.current.get(doc.originalImage);
+            if (!originalBlob) {
+              originalBlob =
+                doc.originalImage === doc.baseImage
+                  ? baseBlob
+                  : await imageDataToPngBlob(doc.originalImage);
+              blobCacheRef.current.set(doc.originalImage, originalBlob);
+            }
+            docsToSave.push({
+              meta: {
+                id: doc.id,
+                fileName: doc.fileName,
+                mimeType: doc.mimeType,
+                dpi: doc.dpi,
+                colorMode: doc.colorMode,
+                adjustments: doc.adjustments,
+                overlays: doc.overlays,
+                guides: doc.guides,
+                isDirty: doc.isDirty,
+              },
+              baseBlob,
+              originalBlob,
+            });
+          } catch {
+            // Ignore encoding failure for individual doc
+          }
+        }
+        await savePersistedSession({
+          activeDocId,
+          studioMode,
+          rulerUnit,
+          docs: docsToSave,
+        });
+      })();
+    }, 600);
+    return () => {
+      if (saveSessionTimerRef.current !== null) {
+        window.clearTimeout(saveSessionTimerRef.current);
+      }
+    };
+  }, [documents, activeDocId, studioMode, rulerUnit, buildActiveDocSnapshot]);
 
   const handleSwitchDocument = useCallback(
     (targetId: string) => {
@@ -1402,6 +1606,19 @@ export default function App() {
         <AiBackgroundStudio
           sourceImage={studioSourceImage}
           fileName={fileName}
+          onRegisterPhoto={handleRegisterStudioPhoto}
+          onApplyToEditor={handleApplyStudioResult}
+          onSendToPassport={handleSendResultToPassport}
+          onExportCanvas={(canvas, defaultName) => setExportPayload({ canvas, name: defaultName })}
+          onNotify={notify}
+        />
+      )}
+
+      {studioMode === 'upgrade' && (
+        <ImageUpgradeStudio
+          sourceImage={studioSourceImage}
+          fileName={fileName}
+          onRegisterPhoto={handleRegisterStudioPhoto}
           onApplyToEditor={handleApplyStudioResult}
           onSendToPassport={handleSendResultToPassport}
           onExportCanvas={(canvas, defaultName) => setExportPayload({ canvas, name: defaultName })}
