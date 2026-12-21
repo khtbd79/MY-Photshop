@@ -19,6 +19,8 @@ export interface UpgradeParams {
   skinSmooth: number;       // 0..100 (blemish, wrinkle & blotch smoothing)
   textureKeep: number;      // 0..100 (authentic micro-pore skin texture retention)
   naturalMakeup: number;    // 0..100 (unified one-tone passport foundation + velvety glow)
+  skinToneWarmth: number;   // -50..50 (cool neutral ivory <-> warm peach golden skin tone)
+  skinBrightness: number;   // -40..40 (deepen <-> lighten skin brightness independently)
   lipFreshness: number;     // 0..100 (whisper-soft natural lip warmth)
   hairPolish: number;       // 0..100 (matte jet-black hair; removes oily shine & colored light streaks)
   evenLighting: number;     // 0..100 (local shadow lift so light falls evenly on both sides of face)
@@ -40,6 +42,8 @@ export const DEFAULT_UPGRADE_PARAMS: UpgradeParams = {
   skinSmooth: 0,
   textureKeep: 58,
   naturalMakeup: 0,
+  skinToneWarmth: 0,
+  skinBrightness: 0,
   lipFreshness: 0,
   hairPolish: 0,
   evenLighting: 0,
@@ -55,20 +59,22 @@ export const DEFAULT_UPGRADE_PARAMS: UpgradeParams = {
 };
 
 export const MASTER_AUTO_UPGRADE: UpgradeParams = {
-  dehaze: 52,
-  vibrance: 36,
-  clarity: 38,
-  skinSmooth: 74,
-  textureKeep: 42,
-  naturalMakeup: 76,
+  dehaze: 36,
+  vibrance: 32,
+  clarity: 36,
+  skinSmooth: 68,
+  textureKeep: 50,
+  naturalMakeup: 62,
+  skinToneWarmth: 0,
+  skinBrightness: 0,
   lipFreshness: 20,
-  hairPolish: 88,
-  evenLighting: 76,
-  removeGlare: 48,
-  noiseReduction: 56,
-  sharpness: 76,
-  whiteBalance: 22,
-  exposure: 2,
+  hairPolish: 96,
+  evenLighting: 52,
+  removeGlare: 54,
+  noiseReduction: 48,
+  sharpness: 74,
+  whiteBalance: 18,
+  exposure: 0,
   shirtRecolorEnabled: false,
   shirtColorHex: '#FFFFFF',
   shirtStrength: 80,
@@ -79,70 +85,70 @@ export const UPGRADE_PRESETS: Array<{ id: string; label: string; desc: string; p
   {
     id: 'natural',
     label: 'Natural Studio',
-    desc: 'Even zero-yellow skin, matte black hair & crisp eyes',
+    desc: 'Lively natural studio skin, jet-black hair & crisp eyes',
     params: { ...MASTER_AUTO_UPGRADE },
   },
   {
     id: 'scan-restore',
     label: 'Scan / Old Fix',
-    desc: 'Bright hazy scans, even studio skin & matte black hair',
+    desc: 'Clean hazy scans, healthy skin tone & jet-black hair',
     params: {
-      dehaze: 64,
-      vibrance: 44,
-      clarity: 44,
-      skinSmooth: 84,
-      textureKeep: 28,
-      naturalMakeup: 92,
+      dehaze: 48,
+      vibrance: 36,
+      clarity: 38,
+      skinSmooth: 74,
+      textureKeep: 44,
+      naturalMakeup: 68,
       lipFreshness: 22,
-      hairPolish: 96,
-      evenLighting: 92,
+      hairPolish: 98,
+      evenLighting: 62,
       removeGlare: 58,
-      noiseReduction: 68,
-      sharpness: 84,
+      noiseReduction: 58,
+      sharpness: 78,
       whiteBalance: 18,
-      exposure: 2,
+      exposure: 0,
     },
   },
   {
     id: 'soft-glow',
     label: 'Soft Glow',
-    desc: 'Porcelain smooth one-tone skin & matte black hair',
+    desc: 'Smooth warm healthy skin & rich jet-black hair',
     params: {
-      dehaze: 44,
-      vibrance: 30,
-      clarity: 30,
-      skinSmooth: 84,
-      textureKeep: 34,
-      naturalMakeup: 84,
-      lipFreshness: 26,
-      hairPolish: 86,
-      evenLighting: 78,
-      removeGlare: 54,
-      noiseReduction: 58,
+      dehaze: 28,
+      vibrance: 26,
+      clarity: 26,
+      skinSmooth: 74,
+      textureKeep: 48,
+      naturalMakeup: 64,
+      lipFreshness: 22,
+      hairPolish: 94,
+      evenLighting: 48,
+      removeGlare: 52,
+      noiseReduction: 48,
       sharpness: 60,
-      whiteBalance: 20,
-      exposure: 3,
+      whiteBalance: 18,
+      exposure: 0,
     },
   },
   {
     id: 'passport-crisp',
     label: 'Passport Crisp',
-    desc: 'Clean passport studio face, jet-black hair & sharp eyes',
+    desc: 'Balanced passport studio face, jet-black hair & sharp eyes',
     params: {
-      dehaze: 58,
-      vibrance: 38,
-      clarity: 44,
-      skinSmooth: 74,
-      textureKeep: 44,
-      naturalMakeup: 80,
-      lipFreshness: 16,
-      hairPolish: 94,
-      evenLighting: 80,
-      removeGlare: 52,
-      noiseReduction: 54,
-      sharpness: 88,
-      whiteBalance: 22,
-      exposure: 2,
+      dehaze: 42,
+      vibrance: 32,
+      clarity: 38,
+      skinSmooth: 68,
+      textureKeep: 50,
+      naturalMakeup: 64,
+      lipFreshness: 18,
+      hairPolish: 98,
+      evenLighting: 54,
+      removeGlare: 54,
+      noiseReduction: 48,
+      sharpness: 82,
+      whiteBalance: 18,
+      exposure: 0,
     },
   },
 ];
@@ -189,6 +195,11 @@ interface CachedAnalysis {
   // Lazy-computed heavy maps
   lightEnv?: Float32Array;
   skinLumEnv?: Float32Array;
+  skinLowR?: Float32Array;
+  skinLowG?: Float32Array;
+  skinLowB?: Float32Array;
+  skinCbEnv?: Float32Array;
+  skinCrEnv?: Float32Array;
   crispLum?: Float32Array;
   clarityLum?: Float32Array;
   deconvLum?: Float32Array;
@@ -449,17 +460,41 @@ function getOrBuildAnalysis(source: ImageData, scale: number): CachedAnalysis {
     wbGainG = rawG;
   }
 
-  // Fast L1 edge map for strict eye/eyebrow/hair/beard/nose-ring identity lock
-  const edge = new Float32Array(n);
-  for (let y = 1; y < height - 1; y++) {
+  // Pass 1: estimate THIS subject's real core face skin chromaticity (so adaptive mask covers cheeks, ears & cool-shaded neck!)
+  const invW = 1 / Math.max(1, width);
+  const invH = 1 / Math.max(1, height);
+  let coreCbSum = 0;
+  let coreCrSum = 0;
+  let coreCount = 0;
+  for (let y = Math.floor(height * 0.18); y < Math.floor(height * 0.64); y += 2) {
     const row = y * width;
-    for (let x = 1; x < width - 1; x++) {
+    for (let x = Math.floor(width * 0.24); x < Math.floor(width * 0.76); x += 2) {
       const i = row + x;
-      edge[i] = Math.abs(lum[i + 1] - lum[i - 1]) + Math.abs(lum[i + width] - lum[i - width]);
+      const p = i * 4;
+      if (data[p + 3] < 40) continue;
+      const r = data[p];
+      const g = data[p + 1];
+      const b = data[p + 2];
+      const yVal = lum[i];
+      if (yVal < 72 || yVal > 232) continue;
+      if (b > r + 10 || g > r + 8) continue;
+      const cb = 128 - 0.168736 * r - 0.331264 * g + 0.5 * b;
+      const cr = 128 + 0.5 * r - 0.418688 * g - 0.081312 * b;
+      if (cb >= 88 && cb <= 132 && cr >= 134 && cr <= 168) {
+        coreCbSum += cb;
+        coreCrSum += cr;
+        coreCount++;
+      }
     }
   }
+  const coreCb = coreCount > 40 ? coreCbSum / coreCount : 113;
+  const coreCr = coreCount > 40 ? coreCrSum / coreCount : 148;
+  // Blend adaptive center softly with healthy reference skin so cool neck bounce & warm cheeks both fit
+  const maskCenterCb = coreCb * 0.65 + 114 * 0.35;
+  const maskCenterCr = coreCr * 0.65 + 148 * 0.35;
 
-  // Dual YCbCr + HSV skin & neck probability map (zero allocations!)
+  // Pass 2: wide, smooth, gap-free YCbCr + HSV skin & neck probability map
+  // (NO double Sobel edge hole-punching, NO highlight hole-punching!)
   const rawSkin = new Float32Array(n);
   const rawLip = new Float32Array(n);
   const cbHist = new Uint32Array(256);
@@ -467,86 +502,118 @@ function getOrBuildAnalysis(source: ImageData, scale: number): CachedAnalysis {
   const skinLumHist = new Uint32Array(256);
   let skinLumSum = 0;
   let skinCount = 0;
-  const invW = 1 / Math.max(1, width);
-  const invH = 1 / Math.max(1, height);
-
   for (let y = 0; y < height; y++) {
     const ny = y * invH;
-    const dySpace = (ny - 0.47) / 0.56;
+    const dySpace = (ny - 0.48) / 0.58;
     const dySq = dySpace * dySpace;
     const row = y * width;
     for (let x = 0; x < width; x++) {
       const i = row + x;
       const p = i * 4;
       if (data[p + 3] < 20) continue;
-
       const r = data[p];
       const g = data[p + 1];
       const b = data[p + 2];
-      // Strictly exclude blue passport backdrops & bright cool-white shirts/collars
-      if (b > r + 14 && b > g + 4) continue;
+      // Exclude unmistakable blue passport backdrop or vivid green scenery
+      if (b > r + 20 && b > g + 8) continue;
+      if (g > r + 14 && g > b + 6) continue;
       const yVal = lum[i];
-
-      const cb = 128 - 0.168736 * r - 0.331264 * g + 0.5 * b;
-      const cr = 128 + 0.5 * r - 0.418688 * g - 0.081312 * b;
-
-      // Wide smooth skin ellipse: catches bright cheeks, ears AND cool-shaded under-chin neck!
-      const cbDist = (cb - 114) * (1 / 24);
-      const crDist = (cr - 148) * (1 / 24);
-      const ellipse = cbDist * cbDist + crDist * crDist;
-      const ycbcrScore = ellipse >= 2.4 ? 0 : ellipse <= 0.78 ? 1 : (2.4 - ellipse) * (1 / 1.62);
-      if (ycbcrScore <= 0) continue;
-
       const maxC = r > g ? (r > b ? r : b) : (g > b ? g : b);
       const minC = r < g ? (r < b ? r : b) : (g < b ? g : b);
       const sat = maxC > 0 ? (maxC - minC) / maxC : 0;
-      const warmAmt = clamp01((r - g * 0.86) / 14) * clamp01((r - b * 0.88) / 14);
-      const satOk = clamp01((sat - 0.03) / 0.08) * clamp01((0.88 - sat) / 0.14);
-      // Exclude very bright pale peach hijab/scarf fabric smoothly (zero hard boundary!)
-      const notPaleFabric = clamp01((228 - yVal) / 28 + clamp01((cr - 144) / 12));
+      // Only exclude unmistakable neutral white background/shirt (never forehead highlights!)
+      if (yVal > 243 && sat < 0.045) continue;
 
-      const lumOk = yVal >= 34 && yVal <= 242 ? 1 : yVal < 34 ? clamp01((yVal - 16) / 18) : clamp01((252 - yVal) / 10);
-      const eVal = edge[i];
-      const edgeKeep = eVal >= 48 ? 0.12 : eVal <= 16 ? 1 : 1 - ((eVal - 16) / 32) * 0.88;
+      const cb = 128 - 0.168736 * r - 0.331264 * g + 0.5 * b;
+      const cr = 128 + 0.5 * r - 0.418688 * g - 0.081312 * b;
+      // Adaptive wide skin ellipse: captures forehead, cheeks, temples, ears & cool-shaded under-chin neck
+      const cbDist = (cb - maskCenterCb) * (1 / 25);
+      const crDist = (cr - maskCenterCr) * (1 / 23);
+      const ellipse = cbDist * cbDist + crDist * crDist;
+      const ycbcrScore = ellipse >= 2.25 ? 0 : ellipse <= 0.90 ? 1 : (2.25 - ellipse) * (1 / 1.35);
+      if (ycbcrScore <= 0) continue;
+
+      const warmAmt = clamp01((r - g * 0.84) / 14) * clamp01((r - b * 0.84) / 12) * clamp01((r - b - 4) / 10);
+      const satOk = clamp01((sat - 0.06) / 0.09) * clamp01((0.90 - sat) / 0.14);
+      const notWhiteShirt = yVal > 234 ? clamp01((sat - 0.05) / 0.09) : 1;
+      const lumOk = yVal >= 38 ? 1 : clamp01((yVal - 18) / 20);
 
       const nx = x * invW;
-      const dxSpace = (nx - 0.5) / 0.44;
+      const dxSpace = (nx - 0.5) / 0.45;
       const distCenterSq = dxSpace * dxSpace + dySq;
-      const spatial = distCenterSq <= 0.96 ? 1 : Math.max(0.15, 1 - (Math.sqrt(distCenterSq) - 0.96) * 1.1);
+      const spatial = distCenterSq <= 1.0 ? 1 : Math.max(0.18, 1 - (Math.sqrt(distCenterSq) - 1.0) * 1.15);
 
-      rawSkin[i] = ycbcrScore * (0.18 + 0.82 * warmAmt * satOk * notPaleFabric) * lumOk * edgeKeep * spatial;
+      rawSkin[i] = ycbcrScore * (0.16 + 0.84 * warmAmt * satOk) * notWhiteShirt * lumOk * spatial;
 
-      if (rawSkin[i] > 0.55) {
-        cbHist[clamp255(cb | 0)]++;
-        crHist[clamp255(cr | 0)]++;
-        skinLumHist[clamp255(yVal | 0)]++;
-        skinLumSum += yVal;
-        skinCount++;
-      }
-
-      if (nx > 0.28 && nx < 0.72 && ny > 0.32 && ny < 0.74 && cr > 151 && r > g + 18 && r > b + 14 && yVal > 45 && yVal < 210) {
-        const lipScore = clamp01((cr - 151) / 24) * clamp01((r - g - 16) / 36);
+      // Relative lip detection strictly inside mouth band so warm cheeks/neck are NEVER falsely masked as lips!
+      if (
+        nx > 0.38 &&
+        nx < 0.62 &&
+        ny > 0.46 &&
+        ny < 0.64 &&
+        cr > coreCr + 11 &&
+        cb < coreCb + 2 &&
+        yVal > 45 &&
+        yVal < 195
+      ) {
+        const lipScore = clamp01((cr - (coreCr + 11)) / 14) * clamp01((coreCb + 2 - cb) / 8);
         rawLip[i] = lipScore;
-        rawSkin[i] *= 1 - lipScore * 0.65;
       }
     }
   }
 
-  const skinMask = boxBlurFloat(rawSkin, width, height, Math.max(3, Math.round(Math.min(width, height) * 0.011)));
-  const lipMask = boxBlurFloat(rawLip, width, height, Math.max(1, Math.round(Math.min(width, height) * 0.004)));
-  const faceCore = boxBlurFloat(skinMask, width, height, Math.max(4, Math.round(Math.min(width, height) * 0.025)));
-
-  // Build tight, high-density hairMask (catches dark hair + oily white/grey/colored glare streaks!)
+  // Soft morphological closing (dilate -> erode): bridges internal pinholes around brows, nostrils, highlights & neck creases
   const minDim = Math.min(width, height);
+  const rClose = Math.max(3, Math.round(minDim * 0.011));
+  const dilated = boxBlurFloat(rawSkin, width, height, rClose);
+  for (let i = 0; i < n; i++) {
+    const v = dilated[i] * 1.92;
+    dilated[i] = v > 1 ? 1 : v;
+  }
+  const eroded = boxBlurFloat(dilated, width, height, rClose);
+  for (let i = 0; i < n; i++) {
+    const v = (eroded[i] - 0.30) * 1.68;
+    eroded[i] = v < 0 ? 0 : v > 1 ? 1 : v;
+  }
+  const skinMask = boxBlurFloat(eroded, width, height, Math.max(2, Math.round(minDim * 0.006)));
+  const lipMask = boxBlurFloat(rawLip, width, height, Math.max(1, Math.round(minDim * 0.004)));
+  const faceCore = boxBlurFloat(skinMask, width, height, Math.max(4, Math.round(minDim * 0.025)));
+
+  // Re-sample confident well-lit cheek/forehead pixels from the closed mask for accurate undertone matching
+  for (let y = Math.floor(height * 0.16); y < Math.floor(height * 0.78); y += 2) {
+    const row = y * width;
+    for (let x = Math.floor(width * 0.22); x < Math.floor(width * 0.78); x += 2) {
+      const i = row + x;
+      if (skinMask[i] > 0.72 && lipMask[i] < 0.15) {
+        const p = i * 4;
+        const r = data[p];
+        const g = data[p + 1];
+        const b = data[p + 2];
+        const yVal = lum[i];
+        if (yVal >= 72 && yVal <= 228) {
+          const cb = 128 - 0.168736 * r - 0.331264 * g + 0.5 * b;
+          const cr = 128 + 0.5 * r - 0.418688 * g - 0.081312 * b;
+          cbHist[clamp255(cb | 0)]++;
+          crHist[clamp255(cr | 0)]++;
+          skinLumHist[clamp255(yVal | 0)]++;
+          skinLumSum += yVal;
+          skinCount++;
+        }
+      }
+    }
+  }
+
+  // Build high-density jet-black hairMask using UN-DILATED rawSkin so forehead bangs, crown & sideburns
+  // are 100% covered (even under blue-backdrop reflection or sunlit grey/silver streaks!)
   const hairSeed = new Float32Array(n);
-  const darkHairCut = Math.max(88, Math.min(115, pBlack + 60));
+  const darkHairCut = Math.max(98, Math.min(138, pBlack + 76));
   for (let y = 0; y < height; y++) {
     const ny = y * invH;
-    if (ny > 0.52) continue;
+    if (ny > 0.54) continue;
     const row = y * width;
     for (let x = 0; x < width; x++) {
       const nx = x * invW;
-      if (nx < 0.16 || nx > 0.84) continue;
+      if (nx < 0.14 || nx > 0.86) continue;
       const i = row + x;
       const p = i * 4;
       if (data[p + 3] < 20) continue;
@@ -555,74 +622,90 @@ function getOrBuildAnalysis(source: ImageData, scale: number): CachedAnalysis {
       const b = data[p + 2];
       const yVal = lum[i];
       if (yVal > darkHairCut) continue;
-      const sM = skinMask[i];
-      if (sM > 0.22) continue;
-      // Exclude vivid green fences, dark green doors & blue passport backdrops
+      // Use un-dilated rawSkin so dilated forehead mask NEVER blocks bangs/hairline!
+      const rs = rawSkin[i];
+      if (rs > 0.35) continue;
+      // Exclude unmistakable green fences & vivid blue passport backdrop
       const greenExcess = g - (r > b ? r : b);
       const blueExcess = b - (r > g ? r : g);
-      if (greenExcess > 11 || blueExcess > 28) continue;
-      // Strictly exclude warm ears, shaded skin & cream hijabs so hairMask NEVER darkens ears!
-      if (yVal > 52 && r > b + 14 && r > g + 4) continue;
-      const yW = ny < 0.40 ? 1 : clamp01((0.52 - ny) / 0.12);
-      const xW = nx > 0.28 && nx < 0.72 ? 1 : clamp01(Math.min((nx - 0.18) / 0.10, (0.82 - nx) / 0.10));
-      const dW = clamp01((darkHairCut - yVal) / 38);
-      const nSkin = clamp01((0.22 - sM) / 0.18);
+      if (greenExcess > 14 || blueExcess > 40) continue;
+      // Exclude bright warm skin/ears only (keep dark warm-lit bangs in hairMask!)
+      if (yVal > 88 && r > b + 20 && r > g + 8) continue;
+      const yW = ny < 0.42 ? 1 : clamp01((0.54 - ny) / 0.12);
+      const xW = nx > 0.25 && nx < 0.75 ? 1 : clamp01(Math.min((nx - 0.14) / 0.11, (0.86 - nx) / 0.11));
+      const dW = clamp01((darkHairCut - yVal) / 42);
+      const nSkin = clamp01((0.35 - rs) / 0.25);
       hairSeed[i] = yW * xW * dW * nSkin;
     }
   }
-  const hairZone = boxBlurFloat(hairSeed, width, height, Math.max(4, Math.round(minDim * 0.020)));
+  const hairZone = boxBlurFloat(hairSeed, width, height, Math.max(4, Math.round(minDim * 0.022)));
   const rawHair = new Float32Array(n);
   for (let y = 0; y < height; y++) {
     const ny = y * invH;
-    if (ny > 0.54) continue;
+    if (ny > 0.56) continue;
     const row = y * width;
     for (let x = 0; x < width; x++) {
       const i = row + x;
       const hz = hairZone[i];
-      if (hz < 0.12) continue;
+      if (hz < 0.08) continue;
       const p = i * 4;
       const r = data[p];
       const g = data[p + 1];
       const b = data[p + 2];
       const yVal = lum[i];
-      const sM = skinMask[i];
-      // Strong skin/ear protection so hairMask NEVER spills onto ear rims!
-      if (yVal > 52 && r > b + 14 && r > g + 4) continue;
-      const notSkin = clamp01(1 - sM * 3.8);
+      const rs = rawSkin[i];
+      // Protect warm skin & ear rims strictly
+      if (yVal > 88 && r > b + 20 && r > g + 8) continue;
+      const notSkin = clamp01(1 - rs * 2.6);
       if (notSkin <= 0.02) continue;
       const greenExcess = g - (r > b ? r : b);
       const blueExcess = b - (r > g ? r : g);
-      const notGreen = clamp01(1 - (greenExcess - 4) / 10);
-      const notBlue = clamp01(1 - (blueExcess - 10) / 18);
-      const notWarmCream = yVal > 115 && r > b + 18 ? 0 : 1;
-      // Protect white eye sclera (bright pixels inside faceCore)
-      const scleraProtect = yVal > 78 ? clamp01(1 - faceCore[i] * 2.2) : 1;
-      // Oily white/grey streaks strictly inside hair mass get neutralized to matte black!
-      const brightAllow = yVal <= 115 ? 1 : clamp01((hz - 0.10) / 0.16) * clamp01((248 - yVal) / 38);
-      const zoneW = clamp01((hz - 0.12) / 0.16);
+      const notGreen = clamp01(1 - (greenExcess - 6) / 10);
+      // Tolerate subtle cool reflection on hair while strictly excluding blue passport backdrops
+      const notBlue = clamp01(1 - (blueExcess - 18) / 14);
+      const notWarmCream = yVal > 125 && r > b + 18 ? 0 : 1;
+      // Protect white eye sclera (bright pixels inside faceCore in eye band)
+      const scleraProtect = ny > 0.37 && yVal > 82 ? clamp01(1 - faceCore[i] * 2.0) : 1;
+      // Neutralize oily silver/grey sheen streaks strictly inside the hair mass!
+      const brightAllow = yVal <= 145 ? 1 : clamp01((hz - 0.08) / 0.14) * clamp01((242 - yVal) / 48);
+      const zoneW = clamp01((hz - 0.08) / 0.12);
       rawHair[i] = zoneW * notSkin * notGreen * notBlue * notWarmCream * scleraProtect * brightAllow;
     }
   }
   const hairMask = boxBlurFloat(rawHair, width, height, Math.max(1, Math.round(minDim * 0.004)));
+  // Clamp blurred outer hair halo so blue/green passport backdrops next to hair NEVER darken
+  for (let i = 0, p = 0; i < n; i++, p += 4) {
+    if (hairMask[i] <= 0.005) continue;
+    const r = data[p];
+    const g = data[p + 1];
+    const b = data[p + 2];
+    const blueExcess = b - (r > g ? r : g);
+    const greenExcess = g - (r > b ? r : b);
+    if (blueExcess > 24 || greenExcess > 14) {
+      hairMask[i] *= clamp01(1 - (blueExcess - 24) / 14) * clamp01(1 - (greenExcess - 14) / 10);
+    }
+  }
 
-  // Smooth dark-feature guard (pupils/lashes/brows < lum 48) + zero out blur leak onto blue/green/white backgrounds
+  // Clean outer-boundary guard ONLY (backgrounds, hair mass & lips) + gentle dark feature preservation
+  // NO Sobel edge punching or tight blue/white cutoffs so skin stays 100% seamless across face, ears & neck!
   for (let i = 0, p = 0; i < n; i++, p += 4) {
     const r = data[p];
     const g = data[p + 1];
     const b = data[p + 2];
-    const darkKeep = clamp01((lum[i] - 26) / 30);
-    const edgeKeep = clamp01(1 - (edge[i] - 30) / 36);
-    const hairOut = clamp01(1 - hairMask[i] * 1.5);
-    const notBlueBg = clamp01(1 - (b - r - 4) / 14) * clamp01(1 - (b - g - 2) / 12);
-    const notGreenBg = clamp01(1 - (g - r - 8) / 14);
-    const notWhiteBg = lum[i] > 232 && Math.abs(r - b) < 14 ? 0 : 1;
-    skinMask[i] *=
-      (0.18 + 0.82 * darkKeep) *
-      (0.28 + 0.72 * edgeKeep) *
-      hairOut *
-      notBlueBg *
-      notGreenBg *
-      notWhiteBg;
+    const yVal = lum[i];
+    const maxC = r > g ? (r > b ? r : b) : (g > b ? g : b);
+    const minC = r < g ? (r < b ? r : b) : (g < b ? g : b);
+    const sat = maxC > 0 ? (maxC - minC) / maxC : 0;
+    const hairOut = clamp01(1 - hairMask[i] * 1.45);
+    const lipOut = clamp01(1 - lipMask[i] * 0.85);
+    const notBlueBg = clamp01(1 - (b - r - 14) / 14) * clamp01(1 - (b - g - 6) / 12);
+    const notGreenBg = clamp01(1 - (g - r - 10) / 14);
+    const notWhiteBg = yVal > 240 && sat < 0.055 ? clamp01((248 - yVal) / 8) : 1;
+    // Also exclude cool bright white/blue-grey shirt collars cleanly
+    const notCoolShirt = yVal > 165 && b > r + 4 && sat < 0.22 ? clamp01(1 - (b - r - 4) / 10) : 1;
+    // Keep mask solid on skin, rolling off smoothly only on true jet-black pupils/lashes/nostrils
+    const darkKeep = yVal >= 58 ? 1 : clamp01((yVal - 30) / 28);
+    skinMask[i] *= hairOut * lipOut * notBlueBg * notGreenBg * notWhiteBg * notCoolShirt * (0.12 + 0.88 * darkKeep);
   }
 
   let medianCb = 115;
@@ -890,6 +973,8 @@ export function applyImageUpgrade(
     params.clarity > 0 ||
     params.skinSmooth > 0 ||
     params.naturalMakeup > 0 ||
+    params.skinToneWarmth !== 0 ||
+    params.skinBrightness !== 0 ||
     params.lipFreshness > 0 ||
     params.hairPolish > 0 ||
     params.evenLighting > 0 ||
@@ -927,23 +1012,93 @@ export function applyImageUpgrade(
     cache.lightEnv = boxBlurFloat(lum, width, height, Math.max(6, Math.round(Math.min(width, height) * 0.065)));
   }
 
-  // Normalized skin-weighted illumination map: blurs ONLY skin pixels so dark hair, blue BG & white collars
-  // NEVER contaminate ear/jaw/neck lighting!
-  if ((makeupAmt > 0 || lightAmt > 0) && !cache.skinLumEnv) {
-    const envRad = Math.max(8, Math.round(Math.min(width, height) * 0.085));
-    const num = new Float32Array(n);
-    const den = new Float32Array(n);
-    for (let i = 0; i < n; i++) {
-      const w = skinMask[i];
-      num[i] = lum[i] * w;
-      den[i] = w;
+  // Normalized skin-weighted frequency separation & illumination maps:
+  // Excluding dark pixels (brows/eyes/beard/nostrils) AND backgrounds (blue BG/white collar)
+  // guarantees ZERO muddy halos next to eyebrows, hairline, jawline, ears or shirt collar!
+  if ((smoothAmt > 0 || makeupAmt > 0 || lightAmt > 0) && (!cache.skinLumEnv || !cache.skinLowR || !cache.skinCbEnv)) {
+    const minDim = Math.min(width, height);
+    const rMid = Math.max(4, Math.round(minDim * 0.013));
+    const rChroma = Math.max(7, Math.round(minDim * 0.032));
+    const rBroad = Math.max(10, Math.round(minDim * 0.056));
+    const { data: srcData } = source;
+
+    const wArr = new Float32Array(n);
+    const wR = new Float32Array(n);
+    const wG = new Float32Array(n);
+    const wB = new Float32Array(n);
+    const wY = new Float32Array(n);
+    const wCb = new Float32Array(n);
+    const wCr = new Float32Array(n);
+    for (let i = 0, p = 0; i < n; i++, p += 4) {
+      const s = skinMask[i];
+      if (s <= 0.01) continue;
+      const yv = lum[i];
+      // Exclude dark brows/eyes/lashes/nostrils/beard from bleeding darkness into skin blur
+      const brightSkinW = yv >= 92 ? 1 : yv <= 54 ? 0 : (yv - 54) * (1 / 38);
+      const w = s * brightSkinW;
+      if (w <= 0.005) continue;
+      const rr = srcData[p];
+      const gg = srcData[p + 1];
+      const bb = srcData[p + 2];
+      wArr[i] = w;
+      wR[i] = rr * w;
+      wG[i] = gg * w;
+      wB[i] = bb * w;
+      wY[i] = yv * w;
+      wCb[i] = (128 - 0.168736 * rr - 0.331264 * gg + 0.5 * bb) * w;
+      wCr[i] = (128 + 0.5 * rr - 0.418688 * gg - 0.081312 * bb) * w;
     }
-    const bNum = boxBlurFloat(num, width, height, envRad);
-    const bDen = boxBlurFloat(den, width, height, envRad);
+
+    const denMid = boxBlurFloat(wArr, width, height, rMid);
+    const numR = boxBlurFloat(wR, width, height, rMid);
+    const numG = boxBlurFloat(wG, width, height, rMid);
+    const numB = boxBlurFloat(wB, width, height, rMid);
+    const sLowR = new Float32Array(n);
+    const sLowG = new Float32Array(n);
+    const sLowB = new Float32Array(n);
+    for (let i = 0, p = 0; i < n; i++, p += 4) {
+      const d = denMid[i];
+      if (d > 0.015) {
+        const inv = 1 / d;
+        sLowR[i] = numR[i] * inv;
+        sLowG[i] = numG[i] * inv;
+        sLowB[i] = numB[i] * inv;
+      } else {
+        sLowR[i] = srcData[p];
+        sLowG[i] = srcData[p + 1];
+        sLowB[i] = srcData[p + 2];
+      }
+    }
+
+    const denChr = boxBlurFloat(wArr, width, height, rChroma);
+    const numCb = boxBlurFloat(wCb, width, height, rChroma);
+    const numCr = boxBlurFloat(wCr, width, height, rChroma);
+    const sCbEnv = new Float32Array(n);
+    const sCrEnv = new Float32Array(n);
+    for (let i = 0; i < n; i++) {
+      const d = denChr[i];
+      if (d > 0.015) {
+        const inv = 1 / d;
+        sCbEnv[i] = numCb[i] * inv;
+        sCrEnv[i] = numCr[i] * inv;
+      } else {
+        sCbEnv[i] = medianCb;
+        sCrEnv[i] = medianCr;
+      }
+    }
+
+    const denBroad = boxBlurFloat(wArr, width, height, rBroad);
+    const numBroadY = boxBlurFloat(wY, width, height, rBroad);
     const sEnv = new Float32Array(n);
     for (let i = 0; i < n; i++) {
-      sEnv[i] = bDen[i] > 0.02 ? bNum[i] / bDen[i] : lum[i];
+      sEnv[i] = denBroad[i] > 0.015 ? numBroadY[i] / denBroad[i] : lum[i];
     }
+
+    cache.skinLowR = sLowR;
+    cache.skinLowG = sLowG;
+    cache.skinLowB = sLowB;
+    cache.skinCbEnv = sCbEnv;
+    cache.skinCrEnv = sCrEnv;
     cache.skinLumEnv = sEnv;
   }
 
@@ -1020,16 +1175,26 @@ export function applyImageUpgrade(
   const cBI = cache.covBI;
   const lightEnv = cache.lightEnv;
   const skinLumEnv = cache.skinLumEnv;
-  const broadLum = cache.broadLum;
+  const skinLowR = cache.skinLowR;
+  const skinLowG = cache.skinLowG;
+  const skinLowB = cache.skinLowB;
+  const skinCbEnv = cache.skinCbEnv;
+  const skinCrEnv = cache.skinCrEnv;
   const crispLum = cache.crispLum;
   const clarityLum = cache.clarityLum;
   const deconvLum = cache.deconvLum;
 
-  // Reference passport-studio one-color skin chroma (warm healthy ivory-peach: Cb=114, Cr=149 — zero yellow, zero chalky grey)
-  const refCb = 114;
-  const refCr = 149;
-  const targetCb = Math.round(Math.max(111, Math.min(116, medianCb * 0.25 + refCb * 0.75)));
-  const targetCr = Math.round(Math.max(146, Math.min(153, medianCr * 0.25 + refCr * 0.75)));
+  // Balanced healthy studio skin target (natural warm-ivory, NOT washed-out grey/white & NOT neon orange!)
+  // Preserves 32% of subject's real undertone; Warmth (-50..+50) & Brightness (-40..+40) respond cleanly.
+  const warmthShift = Math.max(-50, Math.min(50, params.skinToneWarmth || 0));
+  const skinBrightShift = Math.max(-40, Math.min(40, params.skinBrightness || 0));
+  const refCb = 111.5 - warmthShift * 0.16;
+  const refCr = 148.5 + warmthShift * 0.16;
+  const targetCb = Math.max(102.0, Math.min(120.5, refCb * 0.68 + medianCb * 0.32));
+  const targetCr = Math.max(138.0, Math.min(156.5, refCr * 0.68 + medianCr * 0.32));
+  const skinChrCap = Math.max(18.0, 30.5 + Math.max(0, warmthShift) * 0.22 + Math.min(0, warmthShift) * 0.14);
+  const guardMinCb = 109.5 - Math.max(0, warmthShift) * 0.18;
+  const guardMaxCr = 151.5 + Math.max(0, warmthShift) * 0.18;
 
   let tShirtH = 0, tShirtS = 0, tShirtL = 0.95;
   if (params.shirtRecolorEnabled) {
@@ -1106,33 +1271,38 @@ export function applyImageUpgrade(
       const smB = mB[i] + cBI[i] * aSkin * dI;
       baseLumVal = 0.299 * smR + 0.587 * smG + 0.114 * smB;
 
-      if (smoothAmt > 0 && sM > 0.02) {
+      if (smoothAmt > 0 && sM > 0.015) {
+        // True Studio 2-Band Frequency Separation:
+        // Low band comes from dark-excluded, skin-weighted blur (zero brow/hair/collar halo!)
+        // High band keeps natural velvety micro-pores while removing dark pits/spots/wrinkles!
+        const hasFreq = skinLowR && skinLowG && skinLowB;
+        const lowR = hasFreq ? skinLowR[i] : smR;
+        const lowG = hasFreq ? skinLowG[i] : smG;
+        const lowB = hasFreq ? skinLowB[i] : smB;
+        const lowLum = 0.299 * lowR + 0.587 * lowG + 0.114 * lowB;
         const yCur = 0.299 * r + 0.587 * g + 0.114 * b;
-        const hfL = yCur - baseLumVal;
+        const hfL = yCur - lowLum;
         const absHf = hfL < 0 ? -hfL : hfL;
-        // Suppress dark blemishes, acne marks & wrinkles completely; keep whisper-soft pores
-        const isBlemishOrLine = hfL < -3.2 && absHf < 48;
-        const softHf = isBlemishOrLine
-          ? hfL * 0.04
-          : Math.max(-3.5, Math.min(3.5, hfL * texKeep * 0.34));
-        const blendS = Math.min(0.94, sM * smoothAmt * (isBlemishOrLine ? 0.96 : 0.88));
-
-        let nextR = smR + softHf;
-        let nextG = smG + softHf;
-        let nextB = smB + softHf;
-
-        // Broad-scale tonal leveling erases patchy blotches & uneven forehead/under-eye shadows
-        if (broadLum) {
-          const bDiff = broadLum[i] - baseLumVal;
-          const absB = bDiff < 0 ? -bDiff : bDiff;
-          if (absB < 34) {
-            const broadPull = sM * smoothAmt * 0.34;
-            nextR += bDiff * broadPull;
-            nextG += bDiff * broadPull;
-            nextB += bDiff * broadPull;
-          }
+        // Tight feature protection keeps eyebrows, eyelashes, pupils, beard & nostril shadows razor crisp
+        const featKeep = clamp01((iv - 44) / 36);
+        const lipKeep = 1 - lM * 0.85;
+        // Suppress dark blemish pits AND bright oily specular bumps; keep whisper-soft matte velvet texture
+        const poreScale = 0.12 + texKeep * 0.24;
+        let softHf: number;
+        if (hfL < -1.8 && absHf < 48) {
+          const blemishAmt = smoothAmt * (absHf < 20 ? 0.92 : 0.78);
+          softHf = hfL * (1 - blemishAmt) * Math.max(0.18, texKeep * 0.35);
+        } else if (hfL > 2.2 && absHf < 48) {
+          // Suppress greasy/oily flash shine peaks cleanly into matte velvet skin
+          const oilAmt = Math.max(smoothAmt, makeupAmt) * 0.72;
+          softHf = hfL * (1 - oilAmt) * 0.55;
+        } else {
+          softHf = Math.tanh((hfL * poreScale) / 5.0) * 5.0;
         }
-
+        const blendS = Math.min(0.95, sM * Math.max(smoothAmt, makeupAmt * 0.85) * 0.96) * featKeep * lipKeep;
+        const nextR = lowR + softHf;
+        const nextG = lowG + softHf;
+        const nextB = lowB + softHf;
         r = r * (1 - blendS) + nextR * blendS;
         g = g * (1 - blendS) + nextG * blendS;
         b = b * (1 - blendS) + nextB * blendS;
@@ -1144,20 +1314,23 @@ export function applyImageUpgrade(
     g *= gG;
     b *= gB;
 
-    // 3) Bright Airy Dehaze, Pure Studio Backdrop Veil Removal & Dark-Only Eye/Brow Richness
+    // 3) Pure YCbCr-Safe Dehaze & Tone Lift on Skin (ZERO RGB multiplicative orange/yellow explosion!)
     if (dehazeAmt > 0) {
-      // Lift tone via chroma-safe luminance blend so brightening NEVER pushes skin yellow/orange!
       const yPre = 0.299 * r + 0.587 * g + 0.114 * b;
       const yPost = sampleTone(yPre);
       if (yPre > 1) {
         const yGain = yPost - yPre;
+        // On skin: pure luminance shift keeping Cb/Cr fixed so warm skin NEVER multiplies into neon orange!
+        const rAdd = r + yGain;
+        const gAdd = g + yGain;
+        const bAdd = b + yGain;
         if (yGain > 0) {
-          const addFrac = isFadedScan ? (0.34 + 0.34 * sM) : (0.66 + 0.24 * sM);
-          const mulPart = 1 - addFrac;
-          const ratio = Math.min(1.55, yPost / yPre);
-          r = r * ratio * mulPart + (r + yGain) * addFrac;
-          g = g * ratio * mulPart + (g + yGain) * addFrac;
-          b = b * ratio * mulPart + (b + yGain) * addFrac;
+          const ratio = Math.min(1.48, yPost / yPre);
+          const mulFrac = (1 - sM) * (isFadedScan ? 0.60 : 0.72);
+          const addFrac = 1 - mulFrac;
+          r = r * ratio * mulFrac + rAdd * addFrac;
+          g = g * ratio * mulFrac + gAdd * addFrac;
+          b = b * ratio * mulFrac + bAdd * addFrac;
         } else {
           const ratio = Math.max(0.65, yPost / yPre);
           r = r * ratio;
@@ -1187,88 +1360,119 @@ export function applyImageUpgrade(
       }
     }
 
-    // 4) Adaptive Studio Vibrance (protects warm skin from yellowing & foliage/fences from neon green!)
-    if (effVibrance > 0) {
+    // 4) Adaptive Studio Vibrance (ZERO saturation boost on skin so yellow/orange NEVER intensifies!)
+    if (effVibrance > 0 && sM < 0.95) {
       const maxC = r > g ? (r > b ? r : b) : (g > b ? g : b);
       const minC = r < g ? (r < b ? r : b) : (g < b ? g : b);
       const sat = maxC > 0 ? (maxC - minC) / maxC : 0;
       const greenExcess = clamp01((g - Math.max(r, b) - 6) / 36);
       const greenDamp = 1 - greenExcess * 0.72;
-      const skinDamp = sM > 0.15 ? (isFadedScan ? 0.36 : 0.22) : 0.68;
+      const skinDamp = (1 - sM) * 0.72;
       const boost = effVibrance * (1 - sat * 0.80) * skinDamp * greenDamp;
-      const gray = 0.299 * r + 0.587 * g + 0.114 * b;
-      r = gray + (r - gray) * (1 + boost);
-      g = gray + (g - gray) * (1 + boost);
-      b = gray + (b - gray) * (1 + boost);
+      if (boost > 0.001) {
+        const gray = 0.299 * r + 0.587 * g + 0.114 * b;
+        r = gray + (r - gray) * (1 + boost);
+        g = gray + (g - gray) * (1 + boost);
+        b = gray + (b - gray) * (1 + boost);
+      }
     }
 
-    // 5) Reference Passport-Studio One-Color Skin Tone + Flat Symmetric Ring-Light Equalization
-    // (Flattens forehead, left cheek, right cheek, ears & under-chin neck into ONE even tone with ZERO side shadows!)
-    if ((makeupAmt > 0 || lightAmt > 0) && sM > 0.025) {
+    // 5) Flawless Matte Studio Foundation (calibrated to reference portrait: Cb=113.3, Cr=146.5, sat~0.24)
+    // Eliminates yellow/orange cast, greasy oily shine & blotchy patches across face, ears AND neck!
+    if ((makeupAmt > 0 || lightAmt > 0 || warmthShift !== 0 || skinBrightShift !== 0) && sM > 0.015) {
       const yCur = 0.299 * r + 0.587 * g + 0.114 * b;
       const cbCur = 128 - 0.168736 * r - 0.331264 * g + 0.5 * b;
       const crCur = 128 + 0.5 * r - 0.418688 * g - 0.081312 * b;
 
-      // Strong single-color chroma lock: forehead, cheeks, ears & neck share ONE clean healthy ivory-peach tone
-      const evenW = Math.min(isFadedScan ? 0.90 : 0.84, sM * makeupAmt * (isFadedScan ? 0.92 : 1.02));
-      const cbNew = cbCur * (1 - evenW) + targetCb * evenW;
-      const crNew = crCur * (1 - evenW) + targetCr * evenW;
+      // Tight feature protection so brows, lashes, pupils, beard & nostrils keep rich jet-black contrast
+      const featKeep = clamp01((iv - 46) / 34);
+      const lipOut = 1 - lM * 0.90;
+      const maskEff = sM * featKeep * lipOut;
 
-      // Balanced bright studio target anchored to the lit side of the face (healthy Y~178-192, never chalky!)
-      const litBase = Math.max(skinBrightP80, meanSkinLum + 8);
-      const idealSkinY = isFadedScan
-        ? Math.max(174, Math.min(188, litBase + 10))
-        : Math.max(166, Math.min(190, litBase + 8));
+      // Opacity directly driven by naturalMakeup slider (0% = untouched original skin color!)
+      const activeMakeup = makeupAmt > 0 ? Math.min(1, makeupAmt * 1.05) : (warmthShift !== 0 ? 0.55 : 0);
+      const uniW = Math.min(0.95, maskEff * activeMakeup);
+      let cbOut = cbCur * (1 - uniW) + targetCb * uniW;
+      let crOut = crCur * (1 - uniW) + targetCr * uniW;
 
-      // Protect pupils, lashes, eyebrows, beards, nostril holes & mouth creases so features stay rich & sharp!
-      const featKeep = clamp01((iv - 70) / 48);
-      const lipOut = 1 - lM * 0.82;
+      // Smooth matte saturation ceiling matching reference portrait (gently adapts with warmth slider)
+      const dCb = cbOut - 128;
+      const dCr = crOut - 128;
+      const chrRad = Math.hypot(dCb, dCr);
+      if (chrRad > skinChrCap && maskEff > 0.01 && activeMakeup > 0) {
+        const capScale = skinChrCap / chrRad;
+        const capBlend = Math.min(0.96, maskEff * Math.min(1, activeMakeup * 1.2));
+        const effScale = 1 - (1 - capScale) * capBlend;
+        cbOut = 128 + dCb * effScale;
+        crOut = 128 + dCr * effScale;
+      }
+
+      // Anchor studio luminance cleanly without blowing out forehead/cheeks to white!
+      const wbAvg = (gR + gG + gB) * (1 / 3);
+      const litPostRaw = Math.max(skinBrightP80, meanSkinLum + 4) * wbAvg;
+      const litPost = dehazeAmt > 0 ? sampleTone(litPostRaw) : litPostRaw;
+      const idealSkinY = Math.max(122, Math.min(220, Math.min(184, litPost * 0.72 + 174 * 0.28) + skinBrightShift * 0.85));
 
       let yNew = yCur;
-      if (skinLumEnv) {
-        const envRaw = skinLumEnv[i] * expGain;
+      if (skinLumEnv && (makeupAmt > 0 || lightAmt > 0)) {
+        const envRaw = skinLumEnv[i] * wbAvg;
         const envPost = dehazeAmt > 0 ? sampleTone(envRaw) : envRaw;
-        // Subtract broad side-lighting error so BOTH cheeks, ears & neck match ONE even studio plane!
-        const flatDelta = Math.max(-28, Math.min(isFadedScan ? 54 : 52, idealSkinY - envPost));
-        const flatStrength = Math.min(0.86, sM * Math.max(makeupAmt, lightAmt * 0.90) * 0.92) * featKeep * lipOut;
+        // Balanced 3D studio key-fill: lifts dark side/neck shadows gently while preserving lively contrast
+        const shadowDeficit = idealSkinY - envPost;
+        const flatDelta = shadowDeficit > 0
+          ? Math.min(34, shadowDeficit * 0.62)
+          : Math.max(-26, shadowDeficit * 0.62);
+        const flatStrength = Math.min(0.68, maskEff * Math.max(makeupAmt * 0.86, lightAmt * 0.86));
         yNew = yCur + flatDelta * flatStrength;
       }
 
-      // Gentle blotch leveling (erases patchy marks without washing out natural face depth!)
-      const patchPull = Math.min(isFadedScan ? 0.16 : 0.24, sM * makeupAmt * (isFadedScan ? 0.18 : 0.26)) * featKeep * lipOut;
-      yNew = yNew + (idealSkinY - yNew) * patchPull;
-      yNew = clamp255(yNew);
+      // Direct independent skin brightness offset from user slider (-40..+40)
+      if (skinBrightShift !== 0) {
+        yNew += skinBrightShift * 0.78 * maskEff;
+      }
 
-      r = yNew + 1.402 * (crNew - 128);
-      g = yNew - 0.344136 * (cbNew - 128) - 0.714136 * (crNew - 128);
-      b = yNew + 1.772 * (cbNew - 128);
+      // Soft matte velvet highlight compression prevents blown-out pale foreheads (R=251 -> creamy ~218!)
+      const matteCeil = Math.max(158, Math.min(224, 188 + skinBrightShift * 0.65));
+      if (yNew > matteCeil && maskEff > 0.05) {
+        const over = yNew - matteCeil;
+        const mattePeak = matteCeil + Math.tanh(over / 15) * 10;
+        const matteMix = Math.min(0.92, maskEff * Math.max(0.72, glareAmt * 0.95));
+        yNew = yNew * (1 - matteMix) + mattePeak * matteMix;
+      }
+
+      // Keep healthy skin color intact across highlights (NO greying hiDesat pull toward 128!)
+      const ySafe = clamp255(yNew);
+
+      r = ySafe + 1.402 * (crOut - 128);
+      g = ySafe - 0.344136 * (cbOut - 128) - 0.714136 * (crOut - 128);
+      b = ySafe + 1.772 * (cbOut - 128);
     }
 
-    // 6) Whisper-soft natural lip freshness
+    // 6) Whisper-soft natural lip freshness (strictly on true lips inside mouth band!)
     if (lipAmt > 0 && lM > 0.05) {
       const wLip = lM * lipAmt * 0.24;
-      r += wLip * 24;
-      g -= wLip * 8;
-      b += wLip * 5;
+      r += wLip * 20;
+      g -= wLip * 6;
+      b += wLip * 4;
     }
 
-    // 7) Gentle Non-Skin Shadow Fill (damped heavily on skin so it NEVER adds uneven side brightness!) + Glare Recovery
+    // 7) Gentle Non-Skin Shadow Fill (zero extra brightness/oiliness on skin!) + Matte Glare Control
     if (lightEnv) {
       const envL = lightEnv[i] * expGain;
       const yCur = 0.299 * r + 0.587 * g + 0.114 * b;
 
       const targetCeil = isFadedScan ? 192 : 162;
-      if (lightAmt > 0 && envL < targetCeil) {
+      if (lightAmt > 0 && envL < targetCeil && sM < 0.85) {
         const span = isFadedScan ? 140 : 122;
         const shadowMask = clamp01((targetCeil - envL) / span);
         const sm2 = shadowMask * shadowMask * (3 - 2 * shadowMask);
         const pupilKeep = clamp01((iv - (pBlack - 12)) / 36);
         const nonBlack = 0.25 + 0.75 * pupilKeep;
-        const notSkinDone = 1 - sM * 0.85;
+        const notSkinDone = 1 - sM;
         const amt = lightAmt * sm2 * nonBlack * notSkinDone;
-        const lift = 1 + amt * (isFadedScan ? 0.20 : 0.10);
-        const yAdd = amt * (isFadedScan ? 24 : 12);
-        const addMix = isFadedScan ? 0.48 : 0.72;
+        const lift = 1 + amt * (isFadedScan ? 0.16 : 0.08);
+        const yAdd = amt * (isFadedScan ? 18 : 8);
+        const addMix = isFadedScan ? 0.55 : 0.75;
         const rL = r * lift;
         const gL = g * lift;
         const bL = b * lift;
@@ -1277,48 +1481,37 @@ export function applyImageUpgrade(
         b = bL * (1 - addMix) + (b + yAdd) * addMix;
       }
 
-      if (glareAmt > 0 && yCur > 214) {
-        const hiMask = clamp01((yCur - 214) * (1 / 41));
-        const pull = glareAmt * 0.28 * hiMask * (sM > 0.2 ? 0.90 : 0.45);
-        const compressTo = sM > 0.2 ? Math.max(202, baseLumVal * 0.90 + 206 * 0.10) : 238;
-        const targetFactor = Math.max(0.84, (yCur * (1 - pull) + compressTo * pull) / Math.max(1, yCur));
+      if (glareAmt > 0 && yCur > 202) {
+        const hiMask = clamp01((yCur - 202) * (1 / 50));
+        const pull = glareAmt * (sM > 0.2 ? 0.42 : 0.24) * hiMask;
+        const compressTo = sM > 0.2 ? 198 : 238;
+        const targetFactor = Math.max(0.82, (yCur * (1 - pull) + compressTo * pull) / Math.max(1, yCur));
         r *= targetFactor;
         g *= targetFactor;
         b *= targetFactor;
       }
     }
 
-    // 7b) Smooth Anti-Yellow Skin Guard (locks any remaining stray yellow/orange edge tint into neutral-peach!)
-    if (sM > 0.06) {
+    // 7b) Final Matte Studio Yellow/Orange Guard (respects user's Skin Tone Opacity & Warmth sliders!)
+    if (sM > 0.04 && makeupAmt > 0.05) {
       const yNow = 0.299 * r + 0.587 * g + 0.114 * b;
       const cbNow = 128 - 0.168736 * r - 0.331264 * g + 0.5 * b;
       const crNow = 128 + 0.5 * r - 0.418688 * g - 0.081312 * b;
-      const minCb = isFadedScan ? 111 : 112;
-      const maxCr = isFadedScan ? 152 : 150;
-      const softW = clamp01(sM * 0.85);
-      const cbFix = cbNow < minCb ? cbNow + (minCb - cbNow) * softW : cbNow;
-      const crFix = crNow > maxCr ? crNow + (maxCr - crNow) * softW : crNow;
-      if (cbFix !== cbNow || crFix !== crNow) {
+      const softW = clamp01(sM * makeupAmt) * clamp01((iv - 46) / 34) * (1 - lM * 0.90);
+      const excessYellow = Math.max(0, guardMinCb - cbNow);
+      const excessOrange = Math.max(0, crNow - guardMaxCr);
+      if ((excessYellow > 0.1 || excessOrange > 0.1) && softW > 0.01) {
+        const cbFix = cbNow + excessYellow * softW * 0.92;
+        const crFix = crNow - excessOrange * softW * 0.92;
         r = yNow + 1.402 * (crFix - 128);
         g = yNow - 0.344136 * (cbFix - 128) - 0.714136 * (crFix - 128);
         b = yNow + 1.772 * (cbFix - 128);
       }
     }
 
-    // 7c) Velvet Matte One-Color Studio Black Hair (neutral charcoal-black Y=18..32, zero oily glare or brown/blue cast!)
-    if (hairAmt > 0 && hM > 0.03) {
-      const yHair = 0.299 * r + 0.587 * g + 0.114 * b;
-      const strand = meanI ? Math.max(-2.5, Math.min(2.5, (iv - meanI[i]) * 0.10)) : 0;
-      const matteY = Math.max(18, Math.min(32, 20 + Math.min(8, yHair * 0.06) + strand));
-      const wHair = clamp01(hM * hairAmt * 1.0);
-      r = r * (1 - wHair) + matteY * wHair;
-      g = g * (1 - wHair) + matteY * wHair;
-      b = b * (1 - wHair) + (matteY + 1) * wHair;
-    }
-
     // 8) Dual-Band Studio Clarity + Richardson-Lucy Deconvolution + Eye/Hair Micro-Sharpening
     const whiteBgGuard = iv > 240 ? 0.2 : 1;
-    const detailScale = (isFadedScan ? 1 : 0.72) * (1 - hM * hairAmt * 0.55) * whiteBgGuard;
+    const detailScale = (isFadedScan ? 1 : 0.72) * (1 - hM * hairAmt * 0.78) * whiteBgGuard;
     let detailDelta = 0;
     if (clarityLum && clarityAmt > 0) {
       const dc = iv - clarityLum[i];
@@ -1353,6 +1546,17 @@ export function applyImageUpgrade(
       r += detailDelta;
       g += detailDelta;
       b += detailDelta;
+    }
+
+    // 8b) Deep Rich Jet-Black Studio Hair Polish (runs AFTER sharpening so ZERO white/grey halos appear on hair!)
+    if (hairAmt > 0 && hM > 0.03) {
+      const yHair = 0.299 * r + 0.587 * g + 0.114 * b;
+      const strand = meanI ? Math.max(-2.5, Math.min(2.5, (iv - meanI[i]) * 0.12)) : 0;
+      const jetY = Math.max(12, Math.min(26, 15 + Math.min(7, yHair * 0.05) + strand));
+      const wHair = Math.min(1, clamp01(hM * hairAmt * 1.25));
+      r = r * (1 - wHair) + jetY * wHair;
+      g = g * (1 - wHair) + jetY * wHair;
+      b = b * (1 - wHair) + (jetY + 0.5) * wHair;
     }
 
     // 9) Optional Garment-Aware Shirt Recolor (preserves real fabric folds & shadows!)

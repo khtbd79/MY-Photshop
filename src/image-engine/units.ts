@@ -11,7 +11,6 @@ export const PAPER_PRESETS: PaperPreset[] = [
 
 export const PHOTO_PRESETS: PhotoPreset[] = [
   { id: 'passport-bd-40x50', name: 'Passport (40 × 50 mm)', category: 'passport', width: 40, height: 50, unit: 'mm', dpi: 300 },
-  { id: 'passport-bd-45x55', name: 'Passport (45 × 55 mm)', category: 'passport', width: 45, height: 55, unit: 'mm', dpi: 300 },
   { id: 'passport-intl-35x45', name: 'International / UK / EU (35 × 45 mm)', category: 'passport', width: 35, height: 45, unit: 'mm', dpi: 300 },
   { id: 'passport-us-2x2', name: 'US Passport / Visa (2 × 2 in)', category: 'passport', width: 50.8, height: 50.8, unit: 'mm', dpi: 300 },
   { id: 'passport-stamp-20x25', name: 'Stamp Size (20 × 25 mm)', category: 'passport', width: 20, height: 25, unit: 'mm', dpi: 300 },

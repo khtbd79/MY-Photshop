@@ -135,7 +135,14 @@ function loadLayoutPresets(): LayoutPreset[] {
         typeof p.height === 'number' &&
         ['mm', 'cm', 'px', 'in'].includes(p.unit)
     );
-    return valid.length > 0 ? valid : DEFAULT_LAYOUT_PRESETS;
+    if (valid.length === 0) return DEFAULT_LAYOUT_PRESETS;
+    return valid.map((p) => {
+      if (p.id === 'layout-2-passport' || p.id === 'layout-4-passport') {
+        const updated = DEFAULT_LAYOUT_PRESETS.find((def) => def.id === p.id);
+        return updated ? { ...updated } : p;
+      }
+      return p;
+    });
   } catch {
     return DEFAULT_LAYOUT_PRESETS;
   }

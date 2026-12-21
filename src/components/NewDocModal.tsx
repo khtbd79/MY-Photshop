@@ -54,7 +54,7 @@ const DEFAULT_PRESETS: DocPreset[] = [
 ];
 
 const EXTRA_PRESETS: DocPreset[] = [
-  { id: 'photo-passport', label: 'Passport', w: 45, h: 55, unit: 'mm', dpi: 300, subtitle: '45 × 55 mm @ 300 ppi', category: 'photo' },
+  { id: 'photo-passport', label: 'Passport', w: 40, h: 50, unit: 'mm', dpi: 300, subtitle: '40 × 50 mm @ 300 ppi', category: 'photo' },
   { id: 'photo-5x7', label: '5 × 7', w: 5, h: 7, unit: 'in', dpi: 300, subtitle: '5 × 7 in @ 300 ppi', category: 'photo' },
   { id: 'print-a4', label: 'A4', w: 210, h: 297, unit: 'mm', dpi: 300, subtitle: '210 × 297 mm @ 300 ppi', category: 'print' },
   { id: 'print-letter', label: 'Letter', w: 8.5, h: 11, unit: 'in', dpi: 300, subtitle: '8.5 × 11 in @ 300 ppi', category: 'print' },

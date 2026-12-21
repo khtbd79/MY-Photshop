@@ -25,7 +25,8 @@ function crc32(bytes: Uint8Array): number {
 /**
  * Inject physical DPI (pHYs chunk) into a PNG byte buffer so Windows print shops honor exact dimensions.
  */
-function injectPngDpi(pngBytes: Uint8Array, dpi: number): Uint8Array<ArrayBuffer> {
+export function injectPngDpi(pngBytes: Uint8Array, dpi: number): Uint8Array<ArrayBuffer> {
+  if (pngBytes.length < 33) return new Uint8Array(pngBytes);
   const ppm = Math.max(1, Math.round(dpi / 0.0254)); // pixels per meter
   const chunk = new Uint8Array(4 + 4 + 9 + 4);
   const view = new DataView(chunk.buffer);
@@ -52,7 +53,7 @@ function injectPngDpi(pngBytes: Uint8Array, dpi: number): Uint8Array<ArrayBuffer
 /**
  * Set JFIF APP0 DPI density header inside a JPEG byte buffer.
  */
-function injectJpegDpi(jpegBytes: Uint8Array, dpi: number): Uint8Array<ArrayBuffer> {
+export function injectJpegDpi(jpegBytes: Uint8Array, dpi: number): Uint8Array<ArrayBuffer> {
   const safeDpi = Math.max(1, Math.min(65535, Math.round(dpi)));
   // Check SOI (FF D8) + APP0 JFIF (FF E0 ... 'JFIF\0')
   if (

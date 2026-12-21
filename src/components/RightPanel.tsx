@@ -228,8 +228,8 @@ export const RightPanel: React.FC<RightPanelProps> = ({
             {[
               { label: 'Free', ratio: null },
               { label: '1:1', ratio: 1 },
-              { label: '35×45', ratio: 35 / 45 },
-              { label: '45×55', ratio: 45 / 55 },
+              { label: '40×50', ratio: 40 / 50 },
+              { label: '5:7', ratio: 5 / 7 },
               { label: '4:3', ratio: 4 / 3 },
               { label: '16:9', ratio: 16 / 9 },
             ].map((p) => {

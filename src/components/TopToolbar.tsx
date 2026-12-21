@@ -47,6 +47,7 @@ interface TopToolbarProps {
   onActualSize: () => void;
   onPrint: () => void;
   onOpenSettings: () => void;
+  onOpenConverter: () => void;
   onSelectTool: (tool: ToolId) => void;
   onChangeColorMode: (mode: ColorMode) => void;
   onOpenResize: () => void;
@@ -111,6 +112,7 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
   onActualSize,
   onPrint,
   onOpenSettings,
+  onOpenConverter,
   onSelectTool,
   onChangeColorMode,
   onOpenResize,
@@ -380,33 +382,50 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
         {menus.map((menu) => {
           const isOpen = openMenu === menu.id;
           return (
-            <div key={menu.id} className="relative">
-              <button
-                onClick={() => {
-                  setOpenMenu(isOpen ? null : menu.id);
-                  setOpenSubmenu(null);
-                }}
-                onMouseEnter={() => {
-                  if (openMenu && openMenu !== menu.id) {
-                    setOpenMenu(menu.id);
-                    setOpenSubmenu(null);
-                  }
-                }}
-                className={`px-2 py-0.5 text-[12px] font-normal leading-tight rounded-[2px] cursor-pointer whitespace-nowrap transition-colors ${
-                  isOpen
-                    ? 'bg-[#e6e6e6] dark:bg-[#2a2a2a] text-slate-900 dark:text-white'
-                    : 'text-slate-800 dark:text-[#e6e6e6] hover:bg-slate-300/80 dark:hover:bg-[#535353]'
-                }`}
-              >
-                {menu.label}
-              </button>
-
-              {isOpen && (
-                <div className="absolute left-0 top-full z-50">
-                  {renderMenuList(menu.items)}
-                </div>
+            <React.Fragment key={menu.id}>
+              {menu.id === 'window' && (
+                <button
+                  onClick={() => {
+                    closeAll();
+                    onOpenConverter();
+                  }}
+                  onMouseEnter={() => {
+                    if (openMenu) closeAll();
+                  }}
+                  title="Offline Image Converter (PDF, JPEG, PNG)"
+                  className="px-2 py-0.5 text-[12px] font-normal leading-tight rounded-[2px] cursor-pointer whitespace-nowrap transition-colors text-slate-800 dark:text-[#e6e6e6] hover:bg-slate-300/80 dark:hover:bg-[#535353]"
+                >
+                  Image Converter
+                </button>
               )}
-            </div>
+              <div className="relative">
+                <button
+                  onClick={() => {
+                    setOpenMenu(isOpen ? null : menu.id);
+                    setOpenSubmenu(null);
+                  }}
+                  onMouseEnter={() => {
+                    if (openMenu && openMenu !== menu.id) {
+                      setOpenMenu(menu.id);
+                      setOpenSubmenu(null);
+                    }
+                  }}
+                  className={`px-2 py-0.5 text-[12px] font-normal leading-tight rounded-[2px] cursor-pointer whitespace-nowrap transition-colors ${
+                    isOpen
+                      ? 'bg-[#e6e6e6] dark:bg-[#2a2a2a] text-slate-900 dark:text-white'
+                      : 'text-slate-800 dark:text-[#e6e6e6] hover:bg-slate-300/80 dark:hover:bg-[#535353]'
+                  }`}
+                >
+                  {menu.label}
+                </button>
+
+                {isOpen && (
+                  <div className="absolute left-0 top-full z-50">
+                    {renderMenuList(menu.items)}
+                  </div>
+                )}
+              </div>
+            </React.Fragment>
           );
         })}
 

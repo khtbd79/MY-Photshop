@@ -830,6 +830,33 @@ export const ImageUpgradeStudio: React.FC<ImageUpgradeStudioProps> = ({
               )}
             </div>
 
+            {/* Quick Skin Color & Opacity Controls */}
+            <div
+              className={`mx-3 mt-2 p-2.5 rounded-[3px] border border-slate-300 dark:border-[#424242] bg-white/80 dark:bg-[#242424] space-y-2 shrink-0 ${
+                !photo ? 'opacity-45 pointer-events-none' : ''
+              }`}
+            >
+              <div className="flex items-center justify-between">
+                <span className="text-[10.5px] font-semibold text-slate-800 dark:text-[#e4e4e4]">
+                  Skin Color &amp; Opacity
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    updateSlider('skinToneWarmth', 0);
+                    updateSlider('skinBrightness', 0);
+                  }}
+                  disabled={params.skinToneWarmth === 0 && params.skinBrightness === 0}
+                  className="text-[9.5px] text-blue-600 dark:text-blue-400 hover:underline disabled:opacity-35 cursor-pointer"
+                >
+                  Reset tone
+                </button>
+              </div>
+              {sliderRow('Skin Makeup Opacity', 'naturalMakeup', 0, 100, 1, '%')}
+              {sliderRow('Skin Color Warmth', 'skinToneWarmth', -50, 50, 1, '')}
+              {sliderRow('Skin Brightness', 'skinBrightness', -40, 40, 1, '')}
+            </div>
+
             {/* Conversation Feed */}
             <div className="flex-1 overflow-y-auto px-3 py-2 space-y-2 select-text">
               {messages.map((m) => (
@@ -915,7 +942,9 @@ export const ImageUpgradeStudio: React.FC<ImageUpgradeStudioProps> = ({
               </span>
               {sliderRow('Skin Smooth & Blemishes', 'skinSmooth', 0, 100)}
               {sliderRow('Keep Natural Texture', 'textureKeep', 0, 100, 1, '%')}
-              {sliderRow('One-Tone Studio Foundation', 'naturalMakeup', 0, 100)}
+              {sliderRow('One-Tone Studio Foundation', 'naturalMakeup', 0, 100, 1, '%')}
+              {sliderRow('Skin Color Warmth', 'skinToneWarmth', -50, 50, 1, '')}
+              {sliderRow('Skin Brightness', 'skinBrightness', -40, 40, 1, '')}
               {sliderRow('Matte Jet-Black Hair', 'hairPolish', 0, 100)}
               {sliderRow('Soft Lip Freshness', 'lipFreshness', 0, 100)}
             </div>

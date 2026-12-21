@@ -22,6 +22,7 @@ import { RightPanel } from './components/RightPanel';
 import { StatusBar } from './components/StatusBar';
 import { NewDocModal } from './components/NewDocModal';
 import { ExportModal } from './components/ExportModal';
+import { ImageConverterModal } from './components/ImageConverterModal';
 import { ResizeModal } from './components/ResizeModal';
 import { FillModal, type FillOptions } from './components/FillModal';
 import { RotateModal } from './components/RotateModal';
@@ -100,6 +101,9 @@ function loadSavedSettings(): AppSettings {
     const merged = { ...DEFAULT_APP_SETTINGS, ...parsed };
     if (!['image/jpeg', 'image/png', 'application/pdf'].includes(merged.defaultExportFormat)) {
       merged.defaultExportFormat = 'image/jpeg';
+    }
+    if (merged.defaultPassportPresetId === 'passport-bd-45x55') {
+      merged.defaultPassportPresetId = 'passport-bd-40x50';
     }
     return merged;
   } catch {
@@ -189,6 +193,7 @@ export default function App() {
   const [showFillModal, setShowFillModal] = useState(false);
   const [showRotateModal, setShowRotateModal] = useState(false);
   const [showSettingsModal, setShowSettingsModal] = useState(false);
+  const [showConverterModal, setShowConverterModal] = useState(false);
   const [activeAdjustmentDialog, setActiveAdjustmentDialog] = useState<AdjustmentDialogKind | null>(null);
   const [activeFilterDialog, setActiveFilterDialog] = useState<FilterDialogKind | null>(null);
   const [previewImage, setPreviewImage] = useState<ImageData | null>(null);
@@ -1373,6 +1378,7 @@ export default function App() {
         }}
         onPrint={handleOpenPrintFromToolbar}
         onOpenSettings={() => setShowSettingsModal(true)}
+        onOpenConverter={() => setShowConverterModal(true)}
         onSelectTool={(t) => {
           setStudioMode('editor');
           handleSelectTool(t);
@@ -1770,6 +1776,19 @@ export default function App() {
           settings={settings}
           onUpdate={setSettings}
           onClose={() => setShowSettingsModal(false)}
+        />
+      )}
+
+      {showConverterModal && (
+        <ImageConverterModal
+          hasEditorImage={Boolean(baseImage)}
+          editorFileName={fileName}
+          editorDpi={dpi}
+          getEditorCanvas={() =>
+            baseImage ? renderCompositeCanvas(baseImage, adjustments, overlays) : null
+          }
+          onClose={() => setShowConverterModal(false)}
+          onNotify={notify}
         />
       )}
     </div>
