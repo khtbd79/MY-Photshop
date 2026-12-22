@@ -23,6 +23,7 @@ import { StatusBar } from './components/StatusBar';
 import { NewDocModal } from './components/NewDocModal';
 import { ExportModal } from './components/ExportModal';
 import { ImageConverterModal } from './components/ImageConverterModal';
+import { DocResizeModal } from './components/DocResizeModal';
 import { ResizeModal } from './components/ResizeModal';
 import { FillModal, type FillOptions } from './components/FillModal';
 import { RotateModal } from './components/RotateModal';
@@ -194,6 +195,7 @@ export default function App() {
   const [showRotateModal, setShowRotateModal] = useState(false);
   const [showSettingsModal, setShowSettingsModal] = useState(false);
   const [showConverterModal, setShowConverterModal] = useState(false);
+  const [showDocResizeModal, setShowDocResizeModal] = useState(false);
   const [activeAdjustmentDialog, setActiveAdjustmentDialog] = useState<AdjustmentDialogKind | null>(null);
   const [activeFilterDialog, setActiveFilterDialog] = useState<FilterDialogKind | null>(null);
   const [previewImage, setPreviewImage] = useState<ImageData | null>(null);
@@ -1379,6 +1381,7 @@ export default function App() {
         onPrint={handleOpenPrintFromToolbar}
         onOpenSettings={() => setShowSettingsModal(true)}
         onOpenConverter={() => setShowConverterModal(true)}
+        onOpenDocResize={() => setShowDocResizeModal(true)}
         onSelectTool={(t) => {
           setStudioMode('editor');
           handleSelectTool(t);
@@ -1788,6 +1791,36 @@ export default function App() {
             baseImage ? renderCompositeCanvas(baseImage, adjustments, overlays) : null
           }
           onClose={() => setShowConverterModal(false)}
+          onNotify={notify}
+        />
+      )}
+
+      {showDocResizeModal && (
+        <DocResizeModal
+          initialImage={baseImage}
+          initialFileName={fileName}
+          initialDpi={dpi}
+          onApplyToEditor={(result, nextName) => {
+            setStudioMode('editor');
+            if (!activeDocId || !baseImage) {
+              handleRegisterStudioPhoto(result, nextName, false);
+              return;
+            }
+            setBaseImage(result);
+            setCropRect(null);
+            setOverlays([]);
+            setSelectedOverlayId(null);
+            setAdjustments({ ...DEFAULT_ADJUSTMENTS });
+            setDocuments((prev) =>
+              prev.map((d) =>
+                d.id === activeDocId ? { ...d, baseImage: result, isDirty: true } : d
+              )
+            );
+            pushSnapshot('DOC RESIZE', result, dpi, DEFAULT_ADJUSTMENTS, []);
+            setIsDirty(true);
+            fitToScreen(result.width, result.height);
+          }}
+          onClose={() => setShowDocResizeModal(false)}
           onNotify={notify}
         />
       )}

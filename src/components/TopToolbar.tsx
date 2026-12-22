@@ -48,6 +48,7 @@ interface TopToolbarProps {
   onPrint: () => void;
   onOpenSettings: () => void;
   onOpenConverter: () => void;
+  onOpenDocResize: () => void;
   onSelectTool: (tool: ToolId) => void;
   onChangeColorMode: (mode: ColorMode) => void;
   onOpenResize: () => void;
@@ -113,6 +114,7 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
   onPrint,
   onOpenSettings,
   onOpenConverter,
+  onOpenDocResize,
   onSelectTool,
   onChangeColorMode,
   onOpenResize,
@@ -384,19 +386,34 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
           return (
             <React.Fragment key={menu.id}>
               {menu.id === 'window' && (
-                <button
-                  onClick={() => {
-                    closeAll();
-                    onOpenConverter();
-                  }}
-                  onMouseEnter={() => {
-                    if (openMenu) closeAll();
-                  }}
-                  title="Offline Image Converter (PDF, JPEG, PNG)"
-                  className="px-2 py-0.5 text-[12px] font-normal leading-tight rounded-[2px] cursor-pointer whitespace-nowrap transition-colors text-slate-800 dark:text-[#e6e6e6] hover:bg-slate-300/80 dark:hover:bg-[#535353]"
-                >
-                  Image Converter
-                </button>
+                <>
+                  <button
+                    onClick={() => {
+                      closeAll();
+                      onOpenConverter();
+                    }}
+                    onMouseEnter={() => {
+                      if (openMenu) closeAll();
+                    }}
+                    title="Offline Image Converter (PDF, JPEG, PNG)"
+                    className="px-2 py-0.5 text-[12px] font-normal leading-tight rounded-[2px] cursor-pointer whitespace-nowrap transition-colors text-slate-800 dark:text-[#e6e6e6] hover:bg-slate-300/80 dark:hover:bg-[#535353]"
+                  >
+                    Image Converter
+                  </button>
+                  <button
+                    onClick={() => {
+                      closeAll();
+                      onOpenDocResize();
+                    }}
+                    onMouseEnter={() => {
+                      if (openMenu) closeAll();
+                    }}
+                    title="DOC RESIZE — Auto-straighten NID, Passport & Documents"
+                    className="px-2 py-0.5 text-[12px] font-normal leading-tight rounded-[2px] cursor-pointer whitespace-nowrap transition-colors text-slate-800 dark:text-[#e6e6e6] hover:bg-slate-300/80 dark:hover:bg-[#535353]"
+                  >
+                    DOC RESIZE
+                  </button>
+                </>
               )}
               <div className="relative">
                 <button
