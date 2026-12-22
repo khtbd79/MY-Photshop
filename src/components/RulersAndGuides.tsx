@@ -71,18 +71,18 @@ interface RulerBarProps {
   zoom: number;
   dpi: number;
   unit: DimensionUnit;
-  cursorOffset: number | null;
+  cursorLineRef?: React.RefObject<HTMLDivElement | null>;
   onStartCreateGuide: (axis: 'h' | 'v', e: React.PointerEvent) => void;
 }
 
-export const RulerBar: React.FC<RulerBarProps> = ({
+export const RulerBar: React.FC<RulerBarProps> = React.memo(({
   axis,
   length,
   originOffset,
   zoom,
   dpi,
   unit,
-  cursorOffset,
+  cursorLineRef,
   onStartCreateGuide,
 }) => {
   const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -102,8 +102,10 @@ export const RulerBar: React.FC<RulerBarProps> = ({
     const w = axis === 'h' ? Math.max(1, Math.floor(length)) : RULER_SIZE;
     const h = axis === 'h' ? RULER_SIZE : Math.max(1, Math.floor(length));
 
-    canvas.width = Math.round(w * dpr);
-    canvas.height = Math.round(h * dpr);
+    const targetW = Math.round(w * dpr);
+    const targetH = Math.round(h * dpr);
+    if (canvas.width !== targetW) canvas.width = targetW;
+    if (canvas.height !== targetH) canvas.height = targetH;
     canvas.style.width = `${w}px`;
     canvas.style.height = `${h}px`;
 
@@ -115,7 +117,6 @@ export const RulerBar: React.FC<RulerBarProps> = ({
     const borderCol = isDark ? '#1e1e1e' : '#a1a1aa';
     const tickCol = isDark ? '#8e8e8e' : '#64748b';
     const textCol = isDark ? '#a8a8a8' : '#334155';
-    const cursorCol = isDark ? '#e6e6e6' : '#0f172a';
 
     ctx.fillStyle = bg;
     ctx.fillRect(0, 0, w, h);
@@ -135,7 +136,6 @@ export const RulerBar: React.FC<RulerBarProps> = ({
 
     const ppu = pxPerUnit(unit, dpi);
     const { major, subs } = pickStep(ppu, zoom, unit);
-    const stepPxScreen = major * ppu * zoom;
     const minorUnit = major / subs;
     const minorPxScreen = minorUnit * ppu * zoom;
 
@@ -194,35 +194,32 @@ export const RulerBar: React.FC<RulerBarProps> = ({
       }
     }
     ctx.stroke();
-
-    // Live cursor tracking indicator on ruler
-    if (cursorOffset !== null && cursorOffset >= 0 && cursorOffset <= length) {
-      const snappedC = Math.round(cursorOffset) + 0.5;
-      ctx.strokeStyle = cursorCol;
-      ctx.lineWidth = 1;
-      ctx.beginPath();
-      if (axis === 'h') {
-        ctx.moveTo(snappedC, 0);
-        ctx.lineTo(snappedC, h);
-      } else {
-        ctx.moveTo(0, snappedC);
-        ctx.lineTo(w, snappedC);
-      }
-      ctx.stroke();
-    }
-  }, [axis, length, originOffset, zoom, dpi, unit, cursorOffset, themeTick]);
+  }, [axis, length, originOffset, zoom, dpi, unit, themeTick]);
 
   return (
-    <canvas
-      ref={canvasRef}
-      onPointerDown={(e) => onStartCreateGuide(axis, e)}
-      title={axis === 'h' ? 'Drag down to create a horizontal guide' : 'Drag right to create a vertical guide'}
-      className={`block shrink-0 touch-none ${
-        axis === 'h' ? 'cursor-ns-resize' : 'cursor-ew-resize'
+    <div
+      className={`relative shrink-0 overflow-hidden ${
+        axis === 'h' ? 'h-[18px] w-full' : 'w-[18px] h-full'
       }`}
-    />
+    >
+      <canvas
+        ref={canvasRef}
+        onPointerDown={(e) => onStartCreateGuide(axis, e)}
+        title={axis === 'h' ? 'Drag down to create a horizontal guide' : 'Drag right to create a vertical guide'}
+        className={`block shrink-0 touch-none ${
+          axis === 'h' ? 'cursor-ns-resize' : 'cursor-ew-resize'
+        }`}
+      />
+      <div
+        ref={cursorLineRef}
+        className={`pointer-events-none absolute top-0 left-0 bg-slate-900 dark:bg-[#e6e6e6] opacity-0 ${
+          axis === 'h' ? 'w-px h-full' : 'h-px w-full'
+        }`}
+        style={{ willChange: 'transform' }}
+      />
+    </div>
   );
-};
+});
 
 interface RulerCornerProps {
   unit: DimensionUnit;

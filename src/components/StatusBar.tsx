@@ -1,6 +1,6 @@
 import React from 'react';
 import type { StudioMode, ToolId } from '../types';
-import { LEFT_TOOLS } from '../tools/toolMeta';
+import { ALL_TOOL_LABELS } from '../tools/toolMeta';
 import { fromPixels, getShortFormatLabel } from '../image-engine/units';
 import { hexToRgb } from '../image-engine/background';
 import { rgbToCmyk } from '../image-engine/filters';
@@ -15,13 +15,13 @@ interface StatusBarProps {
   activeTool: ToolId;
   mimeType: string;
   fileName: string;
-  cursorPos: { x: number; y: number } | null;
+  cursorReadoutRef: React.RefObject<HTMLSpanElement | null>;
   sampledHex: string | null;
   hasImage: boolean;
   statusMessage?: string | null;
 }
 
-export const StatusBar: React.FC<StatusBarProps> = ({
+export const StatusBar: React.FC<StatusBarProps> = React.memo(({
   studioMode,
   colorMode,
   width,
@@ -31,14 +31,14 @@ export const StatusBar: React.FC<StatusBarProps> = ({
   activeTool,
   mimeType,
   fileName,
-  cursorPos,
+  cursorReadoutRef,
   sampledHex,
   hasImage,
   statusMessage,
 }) => {
   const toolLabel =
     studioMode === 'editor'
-      ? LEFT_TOOLS.find((t) => t.id === activeTool)?.label || 'Move'
+      ? ALL_TOOL_LABELS[activeTool] || 'Move'
       : studioMode === 'passport'
       ? 'Passport photo'
       : studioMode === 'highpass'
@@ -99,14 +99,10 @@ export const StatusBar: React.FC<StatusBarProps> = ({
             <span aria-hidden="true">·</span>
           </>
         )}
-        {cursorPos && hasImage && studioMode === 'editor' && (
-          <>
-            <span className="tabular-nums">
-              X {cursorPos.x}, Y {cursorPos.y}
-            </span>
-            <span aria-hidden="true">·</span>
-          </>
-        )}
+        <span
+          ref={cursorReadoutRef}
+          className={`tabular-nums ${hasImage && studioMode === 'editor' ? '' : 'hidden'}`}
+        />
         <span className="text-slate-700 dark:text-[#dcdcdc]">{toolLabel}</span>
         {studioMode === 'editor' && hasImage && (
           <>
@@ -117,4 +113,4 @@ export const StatusBar: React.FC<StatusBarProps> = ({
       </div>
     </footer>
   );
-};
+});

@@ -2,19 +2,34 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   DEFAULT_ADJUSTMENTS,
   DEFAULT_APP_SETTINGS,
+  DEFAULT_HEALING_SETTINGS,
+  DEFAULT_MARQUEE_SETTINGS,
+  DEFAULT_TONING_SETTINGS,
   type AppSettings,
   type BrushSettings,
   type CanvasOverlay,
   type CropRect,
   type DimensionUnit,
   type GuideLine,
+  type HealingMode,
+  type HealingSettings,
   type HistorySnapshot,
   type ImageAdjustments,
-  type ShapeToolSettings,
+  type MarqueeMode,
+  type MarqueeSettings,
   type StudioMode,
-  type TextToolSettings,
+  type ToningMode,
+  type ToningSettings,
   type ToolId,
 } from './types';
+import {
+  clearPixelsWithMask,
+  createFullSelectionMask,
+  extractSelectionImageData,
+  fillPixelsWithMask,
+  invertSelectionMask,
+  type SelectionMask,
+} from './image-engine/marqueeEngine';
 import { TopToolbar, type ColorMode } from './components/TopToolbar';
 import { LeftToolPanel } from './components/LeftToolPanel';
 import { CanvasViewport } from './components/CanvasViewport';
@@ -156,7 +171,7 @@ export default function App() {
   const [showRulers, setShowRulers] = useState(true);
   const [rulerUnit, setRulerUnit] = useState<DimensionUnit>('px');
   const [guides, setGuides] = useState<GuideLine[]>([]);
-  const [cursorPos, setCursorPos] = useState<{ x: number; y: number } | null>(null);
+  const cursorReadoutRef = useRef<HTMLSpanElement | null>(null);
   const [sampledHex, setSampledHex] = useState<string | null>(null);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
 
@@ -171,21 +186,14 @@ export default function App() {
     opacity: 100,
     color: '#1D6FB8',
   });
-  const [textSettings, setTextSettings] = useState<TextToolSettings>({
-    text: 'Sample Text',
-    fontFamily: 'Segoe UI',
-    fontSize: 42,
-    color: '#111827',
-    bold: true,
-    italic: false,
-  });
-  const [shapeSettings, setShapeSettings] = useState<ShapeToolSettings>({
-    shape: 'rect',
-    strokeColor: '#DC2626',
-    fillColor: '#FFFFFF',
-    fillEnabled: false,
-    strokeWidth: 4,
-  });
+  const [toningSettings, setToningSettings] = useState<ToningSettings>({ ...DEFAULT_TONING_SETTINGS });
+  const [healingSettings, setHealingSettings] = useState<HealingSettings>({ ...DEFAULT_HEALING_SETTINGS });
+  const [marqueeSettings, setMarqueeSettings] = useState<MarqueeSettings>({ ...DEFAULT_MARQUEE_SETTINGS });
+  const [selection, setSelection] = useState<SelectionMask | null>(null);
+  const [brushSizeFeedback, setBrushSizeFeedback] = useState<{ size: number; seq: number } | null>(null);
+  const lastToningToolRef = useRef<ToningMode>('burn');
+  const lastHealingToolRef = useRef<HealingMode>('spotHealing');
+  const lastMarqueeToolRef = useRef<MarqueeMode>('rectMarquee');
 
   // Modals & color mode
   const [colorMode, setColorMode] = useState<ColorMode>('rgb');
@@ -223,18 +231,61 @@ export default function App() {
     }
   }, [settings]);
 
+  // Clear stale selection when switching tabs or when canvas dimensions change
+  const baseWidth = baseImage?.width ?? 0;
+  const baseHeight = baseImage?.height ?? 0;
+  useEffect(() => {
+    setSelection(null);
+  }, [activeDocId, baseWidth, baseHeight]);
+
   const notify = useCallback((msg: string) => {
     setStatusMessage(msg);
     if (statusTimerRef.current) window.clearTimeout(statusTimerRef.current);
     statusTimerRef.current = window.setTimeout(() => setStatusMessage(null), 3500);
   }, []);
 
+  // Update status bar coordinate readout directly on the DOM — ZERO App re-renders on mouse move
+  const handleCursorMove = useCallback((pos: { x: number; y: number } | null) => {
+    const el = cursorReadoutRef.current;
+    if (!el) return;
+    if (pos) {
+      el.textContent = `X ${pos.x}, Y ${pos.y}  · `;
+    } else {
+      el.textContent = '';
+    }
+  }, []);
+
+  const handleChangeAdjustment = useCallback(
+    <K extends keyof ImageAdjustments>(k: K, v: ImageAdjustments[K]) => {
+      setAdjustments((prev) => ({ ...prev, [k]: v }));
+      setIsDirty(true);
+    },
+    []
+  );
+
+  const handleChangeBrush = useCallback((p: Partial<BrushSettings>) => {
+    setBrushSettings((b) => ({ ...b, ...p }));
+  }, []);
+
+  const handleChangeToning = useCallback((p: Partial<ToningSettings>) => {
+    setToningSettings((t) => ({ ...t, ...p }));
+  }, []);
+
+  const handleChangeHealing = useCallback((p: Partial<HealingSettings>) => {
+    setHealingSettings((h) => ({ ...h, ...p }));
+  }, []);
+
+  const handleChangeMarquee = useCallback((p: Partial<MarqueeSettings>) => {
+    setMarqueeSettings((m) => ({ ...m, ...p }));
+  }, []);
+
+  // Only compute full-res studioSourceImage when actually inside a studio tab (prevents double full-res work during editor slider drags!)
   const studioSourceImage = useMemo(() => {
-    if (!baseImage) return null;
+    if (studioMode === 'editor' || !baseImage) return null;
     return areAdjustmentsNeutral(adjustments)
       ? baseImage
       : applyAdjustmentsToImageData(baseImage, adjustments);
-  }, [baseImage, adjustments]);
+  }, [studioMode, baseImage, adjustments]);
 
   const fitToScreen = useCallback((w: number, h: number) => {
     const availW = Math.max(300, window.innerWidth - 72 - 276 - 64);
@@ -545,50 +596,59 @@ export default function App() {
         ? documents.map((d) => (d.id === activeSnap.id ? activeSnap : d))
         : documents;
 
-      void (async () => {
-        const docsToSave: PersistedDocEntry[] = [];
-        for (const doc of mergedDocs) {
-          try {
-            let baseBlob = blobCacheRef.current.get(doc.baseImage);
-            if (!baseBlob) {
-              baseBlob = await imageDataToPngBlob(doc.baseImage);
-              blobCacheRef.current.set(doc.baseImage, baseBlob);
+      const runSave = () => {
+        void (async () => {
+          const docsToSave: PersistedDocEntry[] = [];
+          for (const doc of mergedDocs) {
+            try {
+              let baseBlob = blobCacheRef.current.get(doc.baseImage);
+              if (!baseBlob) {
+                baseBlob = await imageDataToPngBlob(doc.baseImage);
+                blobCacheRef.current.set(doc.baseImage, baseBlob);
+              }
+              let originalBlob = blobCacheRef.current.get(doc.originalImage);
+              if (!originalBlob) {
+                originalBlob =
+                  doc.originalImage === doc.baseImage
+                    ? baseBlob
+                    : await imageDataToPngBlob(doc.originalImage);
+                blobCacheRef.current.set(doc.originalImage, originalBlob);
+              }
+              docsToSave.push({
+                meta: {
+                  id: doc.id,
+                  fileName: doc.fileName,
+                  mimeType: doc.mimeType,
+                  dpi: doc.dpi,
+                  colorMode: doc.colorMode,
+                  adjustments: doc.adjustments,
+                  overlays: doc.overlays,
+                  guides: doc.guides,
+                  isDirty: doc.isDirty,
+                },
+                baseBlob,
+                originalBlob,
+              });
+            } catch {
+              // Ignore encoding failure for individual doc
             }
-            let originalBlob = blobCacheRef.current.get(doc.originalImage);
-            if (!originalBlob) {
-              originalBlob =
-                doc.originalImage === doc.baseImage
-                  ? baseBlob
-                  : await imageDataToPngBlob(doc.originalImage);
-              blobCacheRef.current.set(doc.originalImage, originalBlob);
-            }
-            docsToSave.push({
-              meta: {
-                id: doc.id,
-                fileName: doc.fileName,
-                mimeType: doc.mimeType,
-                dpi: doc.dpi,
-                colorMode: doc.colorMode,
-                adjustments: doc.adjustments,
-                overlays: doc.overlays,
-                guides: doc.guides,
-                isDirty: doc.isDirty,
-              },
-              baseBlob,
-              originalBlob,
-            });
-          } catch {
-            // Ignore encoding failure for individual doc
           }
-        }
-        await savePersistedSession({
-          activeDocId,
-          studioMode,
-          rulerUnit,
-          docs: docsToSave,
-        });
-      })();
-    }, 600);
+          await savePersistedSession({
+            activeDocId,
+            studioMode,
+            rulerUnit,
+            docs: docsToSave,
+          });
+        })();
+      };
+
+      const ric = (window as Window & { requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number }).requestIdleCallback;
+      if (ric) {
+        ric(runSave, { timeout: 2000 });
+      } else {
+        window.setTimeout(runSave, 50);
+      }
+    }, 2500);
     return () => {
       if (saveSessionTimerRef.current !== null) {
         window.clearTimeout(saveSessionTimerRef.current);
@@ -793,6 +853,26 @@ export default function App() {
     } else {
       setCropRect(null);
     }
+    if (
+      tool === 'rectMarquee' ||
+      tool === 'ellipseMarquee' ||
+      tool === 'singleRowMarquee' ||
+      tool === 'singleColMarquee'
+    ) {
+      lastMarqueeToolRef.current = tool;
+    }
+    if (
+      tool === 'spotHealing' ||
+      tool === 'healingBrush' ||
+      tool === 'patch' ||
+      tool === 'contentAwareMove' ||
+      tool === 'redEye'
+    ) {
+      lastHealingToolRef.current = tool;
+    }
+    if (tool === 'dodge' || tool === 'burn' || tool === 'sponge') {
+      lastToningToolRef.current = tool;
+    }
     setActiveTool(tool);
   };
 
@@ -976,12 +1056,20 @@ export default function App() {
     }
     const compCanvas = renderCompositeCanvas(baseImage, adjustments, overlays);
     const fullImg = compCanvas.getContext('2d')!.getImageData(0, 0, compCanvas.width, compCanvas.height);
-    const copied = cropRect ? cropImageData(fullImg, cropRect) : fullImg;
+    const copied = selection
+      ? extractSelectionImageData(fullImg, selection) || fullImg
+      : cropRect
+      ? cropImageData(fullImg, cropRect)
+      : fullImg;
     setClipboardImage(cloneImageData(copied));
     setClipboardOverlay(null);
     writeImageDataToSystemClipboard(copied);
-    notify(cropRect ? `Copied selection (${copied.width} × ${copied.height} px)` : `Copied image (${copied.width} × ${copied.height} px)`);
-  }, [baseImage, selectedOverlayId, overlays, adjustments, cropRect, notify, writeImageDataToSystemClipboard]);
+    notify(
+      selection || cropRect
+        ? `Copied selection (${copied.width} × ${copied.height} px)`
+        : `Copied image (${copied.width} × ${copied.height} px)`
+    );
+  }, [baseImage, selectedOverlayId, overlays, adjustments, selection, cropRect, notify, writeImageDataToSystemClipboard]);
 
   const handleCut = useCallback(() => {
     if (!baseImage) return;
@@ -1000,23 +1088,32 @@ export default function App() {
     }
     const compCanvas = renderCompositeCanvas(baseImage, adjustments, overlays);
     const fullImg = compCanvas.getContext('2d')!.getImageData(0, 0, compCanvas.width, compCanvas.height);
-    const cutRegion = cropRect ? cropImageData(fullImg, cropRect) : fullImg;
+    const cutRegion = selection
+      ? extractSelectionImageData(fullImg, selection) || fullImg
+      : cropRect
+      ? cropImageData(fullImg, cropRect)
+      : fullImg;
     setClipboardImage(cloneImageData(cutRegion));
     setClipboardOverlay(null);
     writeImageDataToSystemClipboard(cutRegion);
 
-    const canvas = imageDataToCanvas(baseImage);
-    const ctx = canvas.getContext('2d')!;
-    if (cropRect) {
-      ctx.clearRect(cropRect.x, cropRect.y, cropRect.width, cropRect.height);
+    let nextBase: ImageData;
+    if (selection) {
+      nextBase = clearPixelsWithMask(baseImage, selection);
     } else {
-      ctx.clearRect(0, 0, canvas.width, canvas.height);
+      const canvas = imageDataToCanvas(baseImage);
+      const ctx = canvas.getContext('2d')!;
+      if (cropRect) {
+        ctx.clearRect(cropRect.x, cropRect.y, cropRect.width, cropRect.height);
+      } else {
+        ctx.clearRect(0, 0, canvas.width, canvas.height);
+      }
+      nextBase = ctx.getImageData(0, 0, canvas.width, canvas.height);
     }
-    const nextBase = ctx.getImageData(0, 0, canvas.width, canvas.height);
     setBaseImage(nextBase);
     pushSnapshot('Cut', nextBase, dpi, adjustments, overlays);
-    notify(cropRect ? `Cut selection (${cutRegion.width} × ${cutRegion.height} px)` : 'Cut canvas to clipboard');
-  }, [baseImage, selectedOverlayId, overlays, adjustments, cropRect, dpi, pushSnapshot, notify, writeImageDataToSystemClipboard]);
+    notify(selection || cropRect ? `Cut selection (${cutRegion.width} × ${cutRegion.height} px)` : 'Cut canvas to clipboard');
+  }, [baseImage, selectedOverlayId, overlays, adjustments, selection, cropRect, dpi, pushSnapshot, notify, writeImageDataToSystemClipboard]);
 
   const pasteImageDataOntoDocument = useCallback(
     (incoming: ImageData, sourceLabel = 'clipboard') => {
@@ -1089,45 +1186,79 @@ export default function App() {
   const handleApplyFill = useCallback(
     (opts: FillOptions) => {
       if (!baseImage) return;
-      const canvas = imageDataToCanvas(baseImage);
-      const ctx = canvas.getContext('2d')!;
-      const rx = cropRect ? cropRect.x : 0;
-      const ry = cropRect ? cropRect.y : 0;
-      const rw = cropRect ? cropRect.width : canvas.width;
-      const rh = cropRect ? cropRect.height : canvas.height;
+      const colorMap: Record<string, string> = {
+        foreground: brushSettings.color,
+        background: '#FFFFFF',
+        color: opts.customColor,
+        black: '#000000',
+        gray50: '#808080',
+        white: '#FFFFFF',
+      };
+      const fillHex = colorMap[opts.contents] || '#FFFFFF';
 
-      if (opts.contents === 'transparent') {
-        ctx.clearRect(rx, ry, rw, rh);
+      let nextBase: ImageData;
+      if (selection && selection.bounds) {
+        nextBase =
+          opts.contents === 'transparent'
+            ? clearPixelsWithMask(baseImage, selection)
+            : fillPixelsWithMask(
+                baseImage,
+                selection,
+                fillHex,
+                opts.opacity,
+                opts.preserveTransparency,
+                opts.blendMode
+              );
       } else {
-        const colorMap: Record<string, string> = {
-          foreground: brushSettings.color,
-          background: '#FFFFFF',
-          color: opts.customColor,
-          black: '#000000',
-          gray50: '#808080',
-          white: '#FFFFFF',
-        };
-        const fillHex = colorMap[opts.contents] || '#FFFFFF';
-        ctx.save();
-        if (opts.preserveTransparency) {
-          ctx.globalCompositeOperation = 'source-atop';
+        const canvas = imageDataToCanvas(baseImage);
+        const ctx = canvas.getContext('2d')!;
+        const rx = cropRect ? cropRect.x : 0;
+        const ry = cropRect ? cropRect.y : 0;
+        const rw = cropRect ? cropRect.width : canvas.width;
+        const rh = cropRect ? cropRect.height : canvas.height;
+
+        if (opts.contents === 'transparent') {
+          ctx.clearRect(rx, ry, rw, rh);
         } else {
-          ctx.globalCompositeOperation = opts.blendMode;
+          ctx.save();
+          if (opts.preserveTransparency) {
+            ctx.globalCompositeOperation = 'source-atop';
+          } else {
+            ctx.globalCompositeOperation = opts.blendMode;
+          }
+          ctx.globalAlpha = Math.max(0.01, Math.min(1, opts.opacity / 100));
+          ctx.fillStyle = fillHex;
+          ctx.fillRect(rx, ry, rw, rh);
+          ctx.restore();
         }
-        ctx.globalAlpha = Math.max(0.01, Math.min(1, opts.opacity / 100));
-        ctx.fillStyle = fillHex;
-        ctx.fillRect(rx, ry, rw, rh);
-        ctx.restore();
+        nextBase = ctx.getImageData(0, 0, canvas.width, canvas.height);
       }
 
-      const nextBase = ctx.getImageData(0, 0, canvas.width, canvas.height);
       setBaseImage(nextBase);
       setShowFillModal(false);
       pushSnapshot('Fill', nextBase, dpi, adjustments, overlays);
-      notify(cropRect ? 'Filled active selection' : 'Filled canvas');
+      notify(selection || cropRect ? 'Filled active selection' : 'Filled canvas');
     },
-    [baseImage, cropRect, brushSettings.color, dpi, adjustments, overlays, pushSnapshot, notify]
+    [baseImage, selection, cropRect, brushSettings.color, dpi, adjustments, overlays, pushSnapshot, notify]
   );
+
+  const handleClearSelection = useCallback(() => {
+    if (!baseImage || !selection || !selection.bounds) return;
+    const next = clearPixelsWithMask(baseImage, selection);
+    setBaseImage(next);
+    pushSnapshot('Clear Selection', next, dpi, adjustments, overlays);
+    notify('Cleared selected pixels');
+  }, [baseImage, selection, dpi, adjustments, overlays, pushSnapshot, notify]);
+
+  const handleCropToSelection = useCallback(() => {
+    if (!baseImage || !selection || !selection.bounds) return;
+    const next = cropImageData(baseImage, selection.bounds);
+    setBaseImage(next);
+    setSelection(null);
+    pushSnapshot('Crop to Selection', next, dpi, adjustments, overlays);
+    fitToScreen(next.width, next.height);
+    notify(`Cropped to ${next.width} × ${next.height} px`);
+  }, [baseImage, selection, dpi, adjustments, overlays, pushSnapshot, fitToScreen, notify]);
 
   // Native OS paste event support (allows Ctrl+V from Windows Snipping Tool / browsers)
   useEffect(() => {
@@ -1318,17 +1449,88 @@ export default function App() {
         return;
       } else if (e.key === 'Enter' && activeTool === 'crop' && cropRect) {
         handleApplyCrop();
+      } else if ((e.ctrlKey || e.metaKey) && !e.shiftKey && e.key.toLowerCase() === 'a' && studioMode === 'editor' && baseImage) {
+        e.preventDefault();
+        setSelection(createFullSelectionMask(baseImage.width, baseImage.height));
+        notify('Selected all');
+      } else if ((e.ctrlKey || e.metaKey) && !e.shiftKey && e.key.toLowerCase() === 'd' && studioMode === 'editor') {
+        e.preventDefault();
+        setSelection(null);
+        notify('Deselected');
+      } else if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === 'i' && studioMode === 'editor' && baseImage && selection) {
+        e.preventDefault();
+        setSelection(invertSelectionMask(selection));
+        notify('Inverted selection');
+      } else if ((e.key === 'Delete' || e.key === 'Backspace') && studioMode === 'editor' && selection?.bounds) {
+        e.preventDefault();
+        handleClearSelection();
       } else if ((e.key === 'Delete' || e.key === 'Backspace') && selectedOverlayId && studioMode === 'editor') {
         setOverlays((prev) => prev.filter((o) => o.id !== selectedOverlayId));
         setSelectedOverlayId(null);
       } else if (studioMode === 'editor' && baseImage) {
         const k = e.key.toLowerCase();
+        // Bracket brush-size adjustment: supports BOTH [ ] (square) and { } (second/curly) + physical key codes
+        const isBracketDec = e.key === '[' || e.key === '{' || e.code === 'BracketLeft';
+        const isBracketInc = e.key === ']' || e.key === '}' || e.code === 'BracketRight';
+        if (isBracketDec || isBracketInc) {
+          const stepFor = (sz: number) =>
+            sz < 10 ? 1 : sz < 25 ? 2 : sz < 60 ? 5 : sz < 150 ? 10 : 20;
+          const dir = isBracketInc ? 1 : -1;
+          if (activeTool === 'brush' || activeTool === 'eraser') {
+            e.preventDefault();
+            const next = Math.max(2, Math.min(300, brushSettings.size + dir * stepFor(brushSettings.size)));
+            setBrushSettings((b) => ({ ...b, size: next }));
+            setBrushSizeFeedback((prev) => ({ size: next, seq: (prev?.seq || 0) + 1 }));
+            return;
+          }
+          if (activeTool === 'dodge' || activeTool === 'burn' || activeTool === 'sponge') {
+            e.preventDefault();
+            const next = Math.max(4, Math.min(300, toningSettings.size + dir * stepFor(toningSettings.size)));
+            setToningSettings((t) => ({ ...t, size: next }));
+            setBrushSizeFeedback((prev) => ({ size: next, seq: (prev?.seq || 0) + 1 }));
+            return;
+          }
+          if (activeTool === 'spotHealing' || activeTool === 'healingBrush') {
+            e.preventDefault();
+            const next = Math.max(4, Math.min(300, healingSettings.size + dir * stepFor(healingSettings.size)));
+            setHealingSettings((h) => ({ ...h, size: next }));
+            setBrushSizeFeedback((prev) => ({ size: next, seq: (prev?.seq || 0) + 1 }));
+            return;
+          }
+        }
+
         if (k === 'v') handleSelectTool('move');
+        else if (k === 'm') {
+          const nextTool: MarqueeMode =
+            activeTool === 'rectMarquee'
+              ? 'ellipseMarquee'
+              : activeTool === 'ellipseMarquee'
+              ? 'rectMarquee'
+              : lastMarqueeToolRef.current === 'ellipseMarquee'
+              ? 'ellipseMarquee'
+              : 'rectMarquee';
+          lastMarqueeToolRef.current = nextTool;
+          handleSelectTool(nextTool);
+        }
         else if (k === 'c') handleSelectTool('crop');
+        else if (k === 'j') {
+          const order: HealingMode[] = ['spotHealing', 'healingBrush', 'patch', 'contentAwareMove', 'redEye'];
+          const currentIdx = order.indexOf(activeTool as HealingMode);
+          const nextTool: HealingMode =
+            currentIdx >= 0 ? order[(currentIdx + 1) % order.length] : lastHealingToolRef.current;
+          lastHealingToolRef.current = nextTool;
+          handleSelectTool(nextTool);
+        }
         else if (k === 'b') handleSelectTool('brush');
         else if (k === 'e') handleSelectTool('eraser');
-        else if (k === 't') handleSelectTool('text');
-        else if (k === 'u') handleSelectTool('shape');
+        else if (k === 'o') {
+          const order: ToningMode[] = ['dodge', 'burn', 'sponge'];
+          const currentIdx = order.indexOf(activeTool as ToningMode);
+          const nextTool: ToningMode =
+            currentIdx >= 0 ? order[(currentIdx + 1) % order.length] : lastToningToolRef.current;
+          lastToningToolRef.current = nextTool;
+          handleSelectTool(nextTool);
+        }
         else if (k === 'i') handleSelectTool('colorPicker');
         else if (k === 'r') handleSelectTool('rotate');
         else if (k === '+' || k === '=') setZoom((z) => Math.min(8, Number((z * 1.15).toFixed(3))));
@@ -1480,26 +1682,26 @@ export default function App() {
               zoom={zoom}
               pan={pan}
               brushSettings={brushSettings}
-              textSettings={textSettings}
-              shapeSettings={shapeSettings}
+              toningSettings={toningSettings}
+              healingSettings={healingSettings}
+              marqueeSettings={marqueeSettings}
+              selection={selection}
+              onSelectionChange={setSelection}
+              brushSizeFeedback={brushSizeFeedback}
               cropRect={cropRect}
               cropAspect={cropAspect}
               onZoomChange={setZoom}
               onPanChange={setPan}
-              onCursorMove={setCursorPos}
+              onCursorMove={handleCursorMove}
               onPickColor={(hex) => {
                 setSampledHex(hex);
                 setBrushSettings((b) => ({ ...b, color: hex }));
                 notify(`Sampled color ${hex}`);
               }}
+              onNotify={notify}
               onCommitStroke={(updated, label) => {
                 setBaseImage(updated);
                 pushSnapshot(label, updated, dpi, adjustments, overlays);
-              }}
-              onAddOverlay={(ov) => {
-                const next = [...overlays, ov];
-                setOverlays(next);
-                if (baseImage) pushSnapshot(ov.kind === 'text' ? 'Add Text' : 'Add Shape', baseImage, dpi, adjustments, next);
               }}
               onUpdateOverlay={(id, patch, commitHistory) => {
                 setOverlays((prev) => {
@@ -1539,26 +1741,44 @@ export default function App() {
             activeTool={activeTool}
             adjustments={adjustments}
             brushSettings={brushSettings}
-            textSettings={textSettings}
-            shapeSettings={shapeSettings}
+            toningSettings={toningSettings}
+            healingSettings={healingSettings}
+            marqueeSettings={marqueeSettings}
+            selectionBounds={selection?.bounds || null}
             cropRect={cropRect}
             cropAspect={cropAspect}
             overlays={overlays}
             selectedOverlayId={selectedOverlayId}
             sampledHex={sampledHex}
-            onChangeAdjustment={(k, v) => {
-              setAdjustments((prev) => ({ ...prev, [k]: v }));
-              setIsDirty(true);
-            }}
+            onChangeAdjustment={handleChangeAdjustment}
             onCommitAdjustments={handleCommitAdjustments}
             onResetAdjustments={() => setAdjustments({ ...DEFAULT_ADJUSTMENTS })}
             onResetToOriginal={handleResetToOriginal}
             onAutoBrightness={handleAutoBrightness}
             onAutoContrast={handleAutoContrast}
             onAutoColor={handleAutoColor}
-            onChangeBrush={(p) => setBrushSettings((b) => ({ ...b, ...p }))}
-            onChangeText={(p) => setTextSettings((t) => ({ ...t, ...p }))}
-            onChangeShape={(p) => setShapeSettings((s) => ({ ...s, ...p }))}
+            onChangeBrush={handleChangeBrush}
+            onChangeToning={handleChangeToning}
+            onChangeHealing={handleChangeHealing}
+            onChangeMarquee={handleChangeMarquee}
+            onSelectAll={() => {
+              if (!baseImage) return;
+              setSelection(createFullSelectionMask(baseImage.width, baseImage.height));
+              notify('Selected all');
+            }}
+            onInvertSelection={() => {
+              if (!selection) return;
+              setSelection(invertSelectionMask(selection));
+              notify('Inverted selection');
+            }}
+            onDeselect={() => {
+              setSelection(null);
+              notify('Deselected');
+            }}
+            onCropToSelection={handleCropToSelection}
+            onOpenFill={() => setShowFillModal(true)}
+            onClearSelection={handleClearSelection}
+            onSelectTool={handleSelectTool}
             onChangeCropAspect={handleChangeCropAspect}
             onApplyCrop={handleApplyCrop}
             onOpenResize={() => setShowResizeModal(true)}
@@ -1645,7 +1865,7 @@ export default function App() {
         activeTool={activeTool}
         mimeType={mimeType}
         fileName={fileName}
-        cursorPos={cursorPos}
+        cursorReadoutRef={cursorReadoutRef}
         sampledHex={sampledHex}
         hasImage={Boolean(baseImage)}
         statusMessage={statusMessage}

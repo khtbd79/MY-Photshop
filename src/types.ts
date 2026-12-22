@@ -2,16 +2,104 @@ export type StudioMode = 'editor' | 'passport' | 'highpass' | 'cameraraw' | 'ai'
 
 export type ToolId =
   | 'move'
+  | 'rectMarquee'
+  | 'ellipseMarquee'
+  | 'singleRowMarquee'
+  | 'singleColMarquee'
   | 'crop'
   | 'resize'
   | 'rotate'
   | 'flipH'
   | 'flipV'
+  | 'spotHealing'
+  | 'healingBrush'
+  | 'patch'
+  | 'contentAwareMove'
+  | 'redEye'
   | 'brush'
   | 'eraser'
-  | 'text'
-  | 'shape'
+  | 'dodge'
+  | 'burn'
+  | 'sponge'
   | 'colorPicker';
+
+export type MarqueeMode = 'rectMarquee' | 'ellipseMarquee' | 'singleRowMarquee' | 'singleColMarquee';
+export type MarqueeOp = 'new' | 'add' | 'subtract' | 'intersect';
+export type MarqueeStyle = 'normal' | 'fixedRatio' | 'fixedSize';
+
+export interface MarqueeSettings {
+  operation: MarqueeOp;
+  feather: number; // 0 to 100 px
+  antiAlias: boolean;
+  style: MarqueeStyle;
+  width: number; // ratio W or fixed px W
+  height: number; // ratio H or fixed px H
+}
+
+export const DEFAULT_MARQUEE_SETTINGS: MarqueeSettings = {
+  operation: 'new',
+  feather: 0,
+  antiAlias: true,
+  style: 'normal',
+  width: 1,
+  height: 1,
+};
+
+export type HealingMode = 'spotHealing' | 'healingBrush' | 'patch' | 'contentAwareMove' | 'redEye';
+export type SpotHealingType = 'contentAware' | 'createTexture' | 'proximityMatch';
+export type HealingBlendMode = 'normal' | 'replace' | 'darken' | 'lighten';
+export type PatchToolMode = 'source' | 'destination';
+export type ContentAwareMoveMode = 'move' | 'extend';
+
+export interface HealingSettings {
+  size: number; // 4 to 300
+  hardness: number; // 0 to 100
+  blendMode: HealingBlendMode;
+  spotType: SpotHealingType;
+  aligned: boolean;
+  patchMode: PatchToolMode;
+  moveMode: ContentAwareMoveMode;
+  pupilSize: number; // 10 to 100
+  darkenAmount: number; // 10 to 100
+}
+
+export const DEFAULT_HEALING_SETTINGS: HealingSettings = {
+  size: 35,
+  hardness: 45,
+  blendMode: 'normal',
+  spotType: 'contentAware',
+  aligned: true,
+  patchMode: 'source',
+  moveMode: 'move',
+  pupilSize: 50,
+  darkenAmount: 50,
+};
+
+export type ToningMode = 'dodge' | 'burn' | 'sponge';
+export type ToningRange = 'shadows' | 'midtones' | 'highlights';
+export type SpongeMode = 'desaturate' | 'saturate';
+
+export interface ToningSettings {
+  size: number; // 4 to 300
+  hardness: number; // 0 to 100
+  range: ToningRange;
+  exposure: number; // 1 to 100
+  protectTones: boolean;
+  spongeMode: SpongeMode;
+  spongeFlow: number; // 1 to 100
+  vibrance: boolean;
+}
+
+export const DEFAULT_TONING_SETTINGS: ToningSettings = {
+  size: 50,
+  hardness: 35,
+  range: 'midtones',
+  exposure: 40,
+  protectTones: true,
+  spongeMode: 'desaturate',
+  spongeFlow: 50,
+  vibrance: true,
+};
 
 export type ImageFormat = 'image/jpeg' | 'image/png' | 'application/pdf';
 

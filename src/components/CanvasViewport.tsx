@@ -6,17 +6,68 @@ import type {
   CropRect,
   DimensionUnit,
   GuideLine,
+  HealingMode,
+  HealingSettings,
   ImageAdjustments,
-  ShapeToolSettings,
+  MarqueeMode,
+  MarqueeSettings,
   StudioMode,
-  TextToolSettings,
+  ToningMode,
+  ToningSettings,
   ToolId,
 } from '../types';
 import { applyAdjustmentsToImageData, areAdjustmentsNeutral } from '../image-engine/filters';
 import { drawOverlaysToContext } from '../image-engine/canvasRenderer';
 import { rgbToHex } from '../image-engine/background';
+import {
+  applyToningSegment,
+  createToningStrokeBuffer,
+  type DirtyRect,
+  type ToningStrokeBuffer,
+} from '../image-engine/toningEngine';
+import {
+  applyContentAwareMove,
+  applyHealingBrushStroke,
+  applyPatchTool,
+  applyRedEyeFix,
+  applySpotHealingStroke,
+  createHealingMaskBuffer,
+  isPointInPolygon,
+  stampHealingMaskSegment,
+  type HealingMaskBuffer,
+  type Point2D,
+} from '../image-engine/healingEngine';
+import {
+  combineSelectionMasks,
+  createEllipseSelectionMask,
+  createRectSelectionMask,
+  createSingleColSelectionMask,
+  createSingleRowSelectionMask,
+  getSelectionEdgePixels,
+  isPointInSelection,
+  translateSelectionMask,
+  type SelectionMask,
+} from '../image-engine/marqueeEngine';
 import { GuidesOverlay, RulerBar, RulerCorner } from './RulersAndGuides';
 import { createPreviewProxy } from '../image-engine/previewProxy';
+
+const isMarqueeTool = (t: ToolId): t is MarqueeMode =>
+  t === 'rectMarquee' || t === 'ellipseMarquee' || t === 'singleRowMarquee' || t === 'singleColMarquee';
+const isToningTool = (t: ToolId): t is ToningMode => t === 'dodge' || t === 'burn' || t === 'sponge';
+const isHealingTool = (t: ToolId): t is HealingMode =>
+  t === 'spotHealing' || t === 'healingBrush' || t === 'patch' || t === 'contentAwareMove' || t === 'redEye';
+const isBrushSizedTool = (t: ToolId): boolean =>
+  t === 'brush' || t === 'eraser' || isToningTool(t) || t === 'spotHealing' || t === 'healingBrush';
+
+// Crisp Photoshop-style eyedropper cursor (hotspot at exact bottom-left dropper tip 2,22)
+const EYEDROPPER_CURSOR_SVG =
+  `<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24">` +
+  `<path d="M2 22l4.4-1.2L16.8 10.4a2.2 2.2 0 0 0-3.1-3.1L3.3 17.7 2 22z" fill="#ffffff" stroke="#111111" stroke-width="1.5" stroke-linejoin="round"/>` +
+  `<path d="M12.2 6.5l5.3 5.3" stroke="#111111" stroke-width="2.6" stroke-linecap="round"/>` +
+  `<path d="M12.2 6.5l5.3 5.3" stroke="#ffffff" stroke-width="1" stroke-linecap="round"/>` +
+  `<path d="M15.4 4.3l4.3 4.3a1.9 1.9 0 0 1-2.7 2.7L12.7 7A1.9 1.9 0 0 1 15.4 4.3z" fill="#1e293b" stroke="#ffffff" stroke-width="1.1"/>` +
+  `</svg>`;
+const EYEDROPPER_CURSOR = `url("data:image/svg+xml,${encodeURIComponent(EYEDROPPER_CURSOR_SVG)}") 2 22, crosshair`;
 
 interface CanvasViewportProps {
   baseImage: ImageData | null;
@@ -28,8 +79,12 @@ interface CanvasViewportProps {
   zoom: number;
   pan: { x: number; y: number };
   brushSettings: BrushSettings;
-  textSettings: TextToolSettings;
-  shapeSettings: ShapeToolSettings;
+  toningSettings: ToningSettings;
+  healingSettings: HealingSettings;
+  marqueeSettings: MarqueeSettings;
+  selection: SelectionMask | null;
+  onSelectionChange: (sel: SelectionMask | null) => void;
+  brushSizeFeedback?: { size: number; seq: number } | null;
   cropRect: CropRect | null;
   cropAspect: number | null;
   onZoomChange: (zoom: number) => void;
@@ -37,7 +92,7 @@ interface CanvasViewportProps {
   onCursorMove: (pos: { x: number; y: number } | null) => void;
   onPickColor: (hex: string) => void;
   onCommitStroke: (updatedBase: ImageData, label: string) => void;
-  onAddOverlay: (overlay: CanvasOverlay) => void;
+  onNotify?: (msg: string) => void;
   onUpdateOverlay: (id: string, patch: Partial<CanvasOverlay>, commitHistory?: boolean) => void;
   onSelectOverlay: (id: string | null) => void;
   onCropChange: (rect: CropRect | null) => void;
@@ -57,7 +112,7 @@ interface CanvasViewportProps {
 
 type DragHandle = 'nw' | 'n' | 'ne' | 'e' | 'se' | 's' | 'sw' | 'w' | 'move';
 
-export const CanvasViewport: React.FC<CanvasViewportProps> = ({
+export const CanvasViewport: React.FC<CanvasViewportProps> = React.memo(({
   baseImage,
   previewImage,
   adjustments,
@@ -67,8 +122,12 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
   zoom,
   pan,
   brushSettings,
-  textSettings,
-  shapeSettings,
+  toningSettings,
+  healingSettings,
+  marqueeSettings,
+  selection,
+  onSelectionChange,
+  brushSizeFeedback,
   cropRect,
   cropAspect,
   onZoomChange,
@@ -76,7 +135,7 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
   onCursorMove,
   onPickColor,
   onCommitStroke,
-  onAddOverlay,
+  onNotify,
   onUpdateOverlay,
   onSelectOverlay,
   onCropChange,
@@ -94,18 +153,51 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
   onChangeGuides,
 }) => {
   const containerRef = useRef<HTMLDivElement>(null);
+  const canvasWrapperRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
+  const marqueeCanvasRef = useRef<HTMLCanvasElement>(null);
+  const healOverlayCanvasRef = useRef<HTMLCanvasElement>(null);
+  const marqueeDraftRef = useRef<HTMLDivElement>(null);
+  const redEyeBoxRef = useRef<HTMLDivElement>(null);
+  const cursorRingRef = useRef<HTMLDivElement>(null);
+  const sizeHudRef = useRef<HTMLDivElement>(null);
+  const hRulerLineRef = useRef<HTMLDivElement>(null);
+  const vRulerLineRef = useRef<HTMLDivElement>(null);
+  const lastCursorRef = useRef<{ x: number; y: number } | null>(null);
+  const containerRectRef = useRef<DOMRect | null>(null);
+  const canvasRectRef = useRef<DOMRect | null>(null);
+  const wheelRafRef = useRef<number | null>(null);
+  const wheelZoomTargetRef = useRef<number | null>(null);
+  const brushLastMidRef = useRef<{ x: number; y: number } | null>(null);
   const strokeCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const baseSnapshotCanvasRef = useRef<{ src: ImageData; canvas: HTMLCanvasElement } | null>(null);
+  const toningBufferRef = useRef<ToningStrokeBuffer | null>(null);
+  const pendingToningDirtyRef = useRef<DirtyRect | null>(null);
+  const toningRafRef = useRef<number | null>(null);
+  const healingMaskRef = useRef<HealingMaskBuffer | null>(null);
+  const healingBaseCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const healingSourceRef = useRef<Point2D | null>(null);
+  const healingOffsetRef = useRef<Point2D | null>(null);
+  const healPreviewPtsRef = useRef<Point2D[]>([]);
+  const lassoPolyRef = useRef<Point2D[] | null>(null);
+  const lassoClosedRef = useRef(false);
+  const lassoDragDeltaRef = useRef<Point2D>({ x: 0, y: 0 });
+  const marqueeDraftStateRef = useRef<CropRect | null>(null);
+  const marqueeMoveDeltaRef = useRef<Point2D>({ x: 0, y: 0 });
+  const redEyeBoxStateRef = useRef<{ x: number; y: number; w: number; h: number } | null>(null);
+  const pendingPanRef = useRef<{ x: number; y: number } | null>(null);
   const proxyCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const baseProxyRef = useRef<{ src: ImageData; proxy: ImageData } | null>(null);
   const fullResTimerRef = useRef<number | null>(null);
   const isSpacePressedRef = useRef(false);
+  const activeStrokeModeRef = useRef<'brush' | 'eraser' | null>(null);
 
   const [isDraggingFile, setIsDraggingFile] = useState(false);
-  const [cursorRing, setCursorRing] = useState<{ x: number; y: number } | null>(null);
-  const [rulerCursor, setRulerCursor] = useState<{ x: number; y: number } | null>(null);
   const [viewportSize, setViewportSize] = useState<{ width: number; height: number }>({ width: 0, height: 0 });
-  const [draftShape, setDraftShape] = useState<CanvasOverlay | null>(null);
+  const [isAltDown, setIsAltDown] = useState(false);
+  const [healSourceReticle, setHealSourceReticle] = useState<Point2D | null>(null);
+  const [showSizeHud, setShowSizeHud] = useState(false);
+  const sizeHudTimerRef = useRef<number | null>(null);
   const [draggingGuide, setDraggingGuide] = useState<{
     id: string;
     axis: 'h' | 'v';
@@ -149,7 +241,16 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
         dg.axis === 'v'
           ? (e.clientX - rect.left - ox) / zoom
           : (e.clientY - rect.top - oy) / zoom;
-      setRulerCursor({ x: e.clientX - rect.left, y: e.clientY - rect.top });
+      const rx = e.clientX - rect.left;
+      const ry = e.clientY - rect.top;
+      if (hRulerLineRef.current) {
+        hRulerLineRef.current.style.transform = `translate3d(${rx}px, 0, 0)`;
+        hRulerLineRef.current.style.opacity = '1';
+      }
+      if (vRulerLineRef.current) {
+        vRulerLineRef.current.style.transform = `translate3d(0, ${ry}px, 0)`;
+        vRulerLineRef.current.style.opacity = '1';
+      }
       setDraggingGuide({
         ...dg,
         position: nextPos,
@@ -241,7 +342,23 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
   );
 
   const interactionRef = useRef<{
-    type: 'pan' | 'brush' | 'eraser' | 'crop' | 'shape' | 'moveOverlay' | null;
+    type:
+      | 'pan'
+      | 'brush'
+      | 'eraser'
+      | 'dodge'
+      | 'burn'
+      | 'sponge'
+      | 'spotHealing'
+      | 'healingBrush'
+      | 'lassoDraw'
+      | 'lassoDrag'
+      | 'marqueeDraw'
+      | 'marqueeMove'
+      | 'redEye'
+      | 'crop'
+      | 'moveOverlay'
+      | null;
     startClientX: number;
     startClientY: number;
     startPanX: number;
@@ -268,16 +385,72 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
     lastImgY: 0,
   });
 
-  // Track spacebar for quick pan
+  const clearHealOverlayCanvas = useCallback(() => {
+    const hc = healOverlayCanvasRef.current;
+    if (!hc) return;
+    const hctx = hc.getContext('2d');
+    if (hctx) hctx.clearRect(0, 0, hc.width, hc.height);
+  }, []);
+
+  const drawLassoOnOverlay = useCallback(
+    (poly: Point2D[] | null, closed: boolean, dx = 0, dy = 0) => {
+      const hc = healOverlayCanvasRef.current;
+      if (!hc || !baseImage) return;
+      if (hc.width !== baseImage.width) hc.width = baseImage.width;
+      if (hc.height !== baseImage.height) hc.height = baseImage.height;
+      const hctx = hc.getContext('2d');
+      if (!hctx) return;
+      hctx.clearRect(0, 0, hc.width, hc.height);
+      if (!poly || poly.length < 2) return;
+
+      const lw = Math.max(1.2, 1.3 / Math.max(0.25, zoom));
+      hctx.save();
+      hctx.beginPath();
+      hctx.moveTo(poly[0].x + dx, poly[0].y + dy);
+      for (let i = 1; i < poly.length; i++) {
+        hctx.lineTo(poly[i].x + dx, poly[i].y + dy);
+      }
+      if (closed) {
+        hctx.closePath();
+        hctx.fillStyle = 'rgba(255,255,255,0.06)';
+        hctx.fill();
+      }
+      hctx.lineWidth = lw;
+      hctx.strokeStyle = '#000000';
+      hctx.stroke();
+      hctx.setLineDash([5 / Math.max(0.25, zoom), 4 / Math.max(0.25, zoom)]);
+      hctx.strokeStyle = '#ffffff';
+      hctx.stroke();
+      hctx.restore();
+    },
+    [baseImage, zoom]
+  );
+
+  // Track spacebar (quick pan), Alt (Healing Brush source sample), and Escape (clear lasso)
   useEffect(() => {
     const down = (e: KeyboardEvent) => {
       if (e.code === 'Space' && !['INPUT', 'TEXTAREA', 'SELECT'].includes((e.target as HTMLElement)?.tagName)) {
         isSpacePressedRef.current = true;
       }
+      if (e.key === 'Alt') {
+        setIsAltDown(true);
+      }
+      if (e.key === 'Escape') {
+        lassoPolyRef.current = null;
+        lassoClosedRef.current = false;
+        lassoDragDeltaRef.current = { x: 0, y: 0 };
+        redEyeBoxStateRef.current = null;
+        healPreviewPtsRef.current = [];
+        if (redEyeBoxRef.current) redEyeBoxRef.current.style.display = 'none';
+        clearHealOverlayCanvas();
+      }
     };
     const up = (e: KeyboardEvent) => {
       if (e.code === 'Space') {
         isSpacePressedRef.current = false;
+      }
+      if (e.key === 'Alt') {
+        setIsAltDown(false);
       }
     };
     window.addEventListener('keydown', down);
@@ -286,7 +459,77 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
       window.removeEventListener('keydown', down);
       window.removeEventListener('keyup', up);
     };
+  }, [clearHealOverlayCanvas]);
+
+  // Reset temporary lasso/healing overlays when switching away from Patch/Move tools
+  useEffect(() => {
+    if (activeTool !== 'patch' && activeTool !== 'contentAwareMove') {
+      lassoPolyRef.current = null;
+      lassoClosedRef.current = false;
+      lassoDragDeltaRef.current = { x: 0, y: 0 };
+    }
+    if (activeTool !== 'redEye') {
+      redEyeBoxStateRef.current = null;
+      if (redEyeBoxRef.current) redEyeBoxRef.current.style.display = 'none';
+    }
+    if (activeTool !== 'healingBrush') {
+      setHealSourceReticle(null);
+    }
+    if (!isHealingTool(activeTool)) {
+      healPreviewPtsRef.current = [];
+      clearHealOverlayCanvas();
+    }
+    // Hide brush cursor ring immediately when switching off brush-sized tools
+    if (!isBrushSizedTool(activeTool) && cursorRingRef.current) {
+      cursorRingRef.current.style.opacity = '0';
+    }
+  }, [activeTool, clearHealOverlayCanvas]);
+
+  // Sync brush cursor ring diameter smoothly when size or zoom changes
+  useEffect(() => {
+    const ring = cursorRingRef.current;
+    if (!ring) return;
+    const rawSize =
+      activeTool === 'spotHealing' || activeTool === 'healingBrush'
+        ? healingSettings.size
+        : isToningTool(activeTool)
+        ? toningSettings.size
+        : brushSettings.size;
+    const px = Math.max(4, rawSize * zoom);
+    ring.style.width = `${px}px`;
+    ring.style.height = `${px}px`;
+  }, [activeTool, brushSettings.size, toningSettings.size, healingSettings.size, zoom]);
+
+  // Brief size pill indicator whenever bracket keys resize the brush
+  useEffect(() => {
+    if (!brushSizeFeedback) return;
+    setShowSizeHud(true);
+    if (sizeHudTimerRef.current) window.clearTimeout(sizeHudTimerRef.current);
+    sizeHudTimerRef.current = window.setTimeout(() => setShowSizeHud(false), 850);
+    return () => {
+      if (sizeHudTimerRef.current) window.clearTimeout(sizeHudTimerRef.current);
+    };
+  }, [brushSizeFeedback]);
+
+  // Clean up any pending rAF on unmount
+  useEffect(() => {
+    return () => {
+      if (toningRafRef.current !== null) {
+        window.cancelAnimationFrame(toningRafRef.current);
+      }
+    };
   }, []);
+
+  // Restore display canvas if user switches document or cancels a lasso drag
+  const redrawBaseSnapshot = useCallback(() => {
+    const dCanvas = canvasRef.current;
+    if (!dCanvas || !baseImage) return;
+    const dctx = dCanvas.getContext('2d');
+    if (!dctx) return;
+    const neutral = areAdjustmentsNeutral(adjustments);
+    dctx.putImageData(neutral ? baseImage : applyAdjustmentsToImageData(baseImage, adjustments), 0, 0);
+    if (overlays.length > 0) drawOverlaysToContext(dctx, overlays);
+  }, [baseImage, adjustments, overlays]);
 
   // Re-render display canvas: 60fps proxy during active slider drags, crisp full-res on idle
   useEffect(() => {
@@ -318,13 +561,12 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
         ctx.drawImage(pc, 0, 0, canvas.width, canvas.height);
       }
 
-      const allOverlays = draftShape ? [...overlays, draftShape] : overlays;
-      if (allOverlays.length > 0) {
-        drawOverlaysToContext(ctx, allOverlays);
+      if (overlays.length > 0) {
+        drawOverlaysToContext(ctx, overlays);
       }
 
       // Highlight selected overlay bounding box
-      if (selectedOverlayId && !draftShape) {
+      if (selectedOverlayId) {
         const ov = overlays.find((o) => o.id === selectedOverlayId);
         if (ov) {
           ctx.save();
@@ -363,16 +605,16 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
         return;
       }
 
-      // High-res image + active RightPanel adjustment sliders → fast proxy immediately, full-res after 150ms idle
-      const isLarge = Math.max(baseImage.width, baseImage.height) > 840;
+      // High-res image + active RightPanel adjustment sliders → ultra-fast 512px proxy immediately, full-res after 180ms idle
+      const isLarge = Math.max(baseImage.width, baseImage.height) > 512;
       if (isLarge) {
         if (!baseProxyRef.current || baseProxyRef.current.src !== baseImage) {
-          baseProxyRef.current = { src: baseImage, proxy: createPreviewProxy(baseImage, 840) };
+          baseProxyRef.current = { src: baseImage, proxy: createPreviewProxy(baseImage, 512) };
         }
         drawFrame(applyAdjustmentsToImageData(baseProxyRef.current.proxy, adjustments));
         fullResTimerRef.current = window.setTimeout(() => {
           drawFrame(applyAdjustmentsToImageData(baseImage, adjustments));
-        }, 150);
+        }, 180);
       } else {
         drawFrame(applyAdjustmentsToImageData(baseImage, adjustments));
       }
@@ -385,13 +627,36 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
         fullResTimerRef.current = null;
       }
     };
-  }, [baseImage, previewImage, adjustments, overlays, selectedOverlayId, zoom, draftShape]);
+  }, [baseImage, previewImage, adjustments, overlays, selectedOverlayId]);
+
+  const refreshCachedRects = useCallback(() => {
+    if (containerRef.current) {
+      containerRectRef.current = containerRef.current.getBoundingClientRect();
+    }
+    if (canvasRef.current) {
+      canvasRectRef.current = canvasRef.current.getBoundingClientRect();
+    }
+  }, []);
+
+  // Keep cached rects in sync whenever zoom, pan, viewport size, or image changes
+  useEffect(() => {
+    refreshCachedRects();
+  }, [zoom, pan.x, pan.y, viewportSize.width, viewportSize.height, baseImage, refreshCachedRects]);
+
+  useEffect(() => {
+    window.addEventListener('resize', refreshCachedRects, { passive: true });
+    return () => {
+      window.removeEventListener('resize', refreshCachedRects);
+      if (wheelRafRef.current !== null) window.cancelAnimationFrame(wheelRafRef.current);
+    };
+  }, [refreshCachedRects]);
 
   const clientToImage = useCallback(
     (clientX: number, clientY: number) => {
       const canvas = canvasRef.current;
       if (!canvas) return { x: 0, y: 0 };
-      const rect = canvas.getBoundingClientRect();
+      const rect = canvasRectRef.current || canvas.getBoundingClientRect();
+      if (!rect.width || !rect.height) return { x: 0, y: 0 };
       const x = ((clientX - rect.left) / rect.width) * canvas.width;
       const y = ((clientY - rect.top) / rect.height) * canvas.height;
       return { x, y };
@@ -425,19 +690,24 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
     return null;
   };
 
-  const paintDotOrLine = (ctx: CanvasRenderingContext2D, x1: number, y1: number, x2: number, y2: number, mode: 'brush' | 'eraser') => {
-    ctx.save();
+  const setupBrushStrokeCtx = (ctx: CanvasRenderingContext2D, mode: 'brush' | 'eraser') => {
     ctx.lineCap = 'round';
     ctx.lineJoin = 'round';
     ctx.lineWidth = brushSettings.size;
     if (mode === 'eraser') {
       ctx.globalCompositeOperation = 'destination-out';
+      ctx.globalAlpha = 1;
       ctx.strokeStyle = `rgba(0,0,0,${brushSettings.opacity / 100})`;
     } else {
       ctx.globalCompositeOperation = 'source-over';
       ctx.globalAlpha = brushSettings.opacity / 100;
       ctx.strokeStyle = brushSettings.color;
     }
+  };
+
+  const paintDotOrLine = (ctx: CanvasRenderingContext2D, x1: number, y1: number, x2: number, y2: number, mode: 'brush' | 'eraser') => {
+    ctx.save();
+    setupBrushStrokeCtx(ctx, mode);
     ctx.beginPath();
     ctx.moveTo(x1, y1);
     ctx.lineTo(x2, y2);
@@ -445,16 +715,82 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
     ctx.restore();
   };
 
+  const paintBatchCurve = (
+    ctx: CanvasRenderingContext2D,
+    startMid: Point2D,
+    lastPt: Point2D,
+    pts: Point2D[],
+    mode: 'brush' | 'eraser'
+  ): { lastMid: Point2D; lastPt: Point2D } => {
+    ctx.save();
+    setupBrushStrokeCtx(ctx, mode);
+    ctx.beginPath();
+    ctx.moveTo(startMid.x, startMid.y);
+    let prev = lastPt;
+    let mid = startMid;
+    for (let i = 0; i < pts.length; i++) {
+      const p = pts[i];
+      mid = { x: (prev.x + p.x) * 0.5, y: (prev.y + p.y) * 0.5 };
+      ctx.quadraticCurveTo(prev.x, prev.y, mid.x, mid.y);
+      prev = p;
+    }
+    ctx.stroke();
+    ctx.restore();
+    return { lastMid: mid, lastPt: prev };
+  };
+
+  const paintDirtyToningRect = (buf: ToningStrokeBuffer, dirty: DirtyRect) => {
+    const dCanvas = canvasRef.current;
+    if (!dCanvas) return;
+    const dctx = dCanvas.getContext('2d');
+    if (!dctx) return;
+
+    if (areAdjustmentsNeutral(adjustments)) {
+      dctx.putImageData(buf.work, 0, 0, dirty.x, dirty.y, dirty.w, dirty.h);
+    } else {
+      const patch = new ImageData(dirty.w, dirty.h);
+      const src = buf.work.data;
+      const dst = patch.data;
+      const rowStride = buf.width * 4;
+      const patchStride = dirty.w * 4;
+      for (let row = 0; row < dirty.h; row++) {
+        const sOff = (dirty.y + row) * rowStride + dirty.x * 4;
+        dst.set(src.subarray(sOff, sOff + patchStride), row * patchStride);
+      }
+      const adjPatch = applyAdjustmentsToImageData(patch, adjustments);
+      dctx.putImageData(adjPatch, dirty.x, dirty.y);
+    }
+
+    if (overlays.length > 0) {
+      dctx.save();
+      dctx.beginPath();
+      dctx.rect(dirty.x, dirty.y, dirty.w, dirty.h);
+      dctx.clip();
+      drawOverlaysToContext(dctx, overlays);
+      dctx.restore();
+    }
+  };
+
   const handleWheel = (e: React.WheelEvent) => {
     if (!baseImage) return;
     e.preventDefault();
+    const base = wheelZoomTargetRef.current ?? zoom;
     const factor = e.deltaY < 0 ? 1.12 : 0.89;
-    const nextZoom = Math.max(0.1, Math.min(8, Number((zoom * factor).toFixed(3))));
-    onZoomChange(nextZoom);
+    const nextZoom = Math.max(0.1, Math.min(8, Number((base * factor).toFixed(3))));
+    wheelZoomTargetRef.current = nextZoom;
+    if (wheelRafRef.current === null) {
+      wheelRafRef.current = window.requestAnimationFrame(() => {
+        wheelRafRef.current = null;
+        const target = wheelZoomTargetRef.current;
+        wheelZoomTargetRef.current = null;
+        if (target !== null) onZoomChange(target);
+      });
+    }
   };
 
   const handlePointerDown = (e: React.PointerEvent) => {
     if (!baseImage || e.button !== 0) return;
+    refreshCachedRects();
 
     const { x: imgX, y: imgY } = clientToImage(e.clientX, e.clientY);
 
@@ -486,29 +822,64 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
       return;
     }
 
-    if (activeTool === 'text') {
-      const id = `txt-${Date.now()}`;
-      const newText: CanvasOverlay = {
-        id,
-        kind: 'text',
-        x: Math.round(Math.max(0, Math.min(baseImage.width - 20, imgX))),
-        y: Math.round(Math.max(0, Math.min(baseImage.height - 20, imgY))),
-        text: textSettings.text || 'Sample Text',
-        fontFamily: textSettings.fontFamily,
-        fontSize: textSettings.fontSize,
-        color: textSettings.color,
-        bold: textSettings.bold,
-        italic: textSettings.italic,
-      };
-      onAddOverlay(newText);
-      onSelectOverlay(id);
-      return;
-    }
+    if (isMarqueeTool(activeTool)) {
+      if (activeTool === 'singleRowMarquee') {
+        const incoming = createSingleRowSelectionMask(baseImage.width, baseImage.height, imgY, marqueeSettings.feather);
+        const effOp = e.shiftKey && e.altKey ? 'intersect' : e.shiftKey ? 'add' : e.altKey ? 'subtract' : marqueeSettings.operation;
+        onSelectionChange(combineSelectionMasks(selection, incoming, effOp));
+        return;
+      }
+      if (activeTool === 'singleColMarquee') {
+        const incoming = createSingleColSelectionMask(baseImage.width, baseImage.height, imgX, marqueeSettings.feather);
+        const effOp = e.shiftKey && e.altKey ? 'intersect' : e.shiftKey ? 'add' : e.altKey ? 'subtract' : marqueeSettings.operation;
+        onSelectionChange(combineSelectionMasks(selection, incoming, effOp));
+        return;
+      }
 
-    if (activeTool === 'shape') {
-      const id = `shp-${Date.now()}`;
+      // Drag inside existing selection (New mode, no modifier) moves the marquee outline just like Photoshop
+      if (
+        selection &&
+        marqueeSettings.operation === 'new' &&
+        !e.shiftKey &&
+        !e.altKey &&
+        isPointInSelection(selection, imgX, imgY)
+      ) {
+        marqueeMoveDeltaRef.current = { x: 0, y: 0 };
+        interactionRef.current = {
+          type: 'marqueeMove',
+          startClientX: e.clientX,
+          startClientY: e.clientY,
+          startPanX: pan.x,
+          startPanY: pan.y,
+          startImgX: imgX,
+          startImgY: imgY,
+          lastImgX: imgX,
+          lastImgY: imgY,
+        };
+        (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+        return;
+      }
+
+      // Fixed Size places selection immediately on click
+      if (marqueeSettings.style === 'fixedSize') {
+        const fw = Math.max(1, Math.round(marqueeSettings.width));
+        const fh = Math.max(1, Math.round(marqueeSettings.height));
+        const rx = Math.max(0, Math.min(baseImage.width - 1, Math.round(imgX)));
+        const ry = Math.max(0, Math.min(baseImage.height - 1, Math.round(imgY)));
+        const rect: CropRect = { x: rx, y: ry, width: fw, height: fh };
+        const incoming =
+          activeTool === 'ellipseMarquee'
+            ? createEllipseSelectionMask(baseImage.width, baseImage.height, rect, marqueeSettings.feather, marqueeSettings.antiAlias)
+            : createRectSelectionMask(baseImage.width, baseImage.height, rect, marqueeSettings.feather);
+        const effOp = e.shiftKey && e.altKey ? 'intersect' : e.shiftKey ? 'add' : e.altKey ? 'subtract' : marqueeSettings.operation;
+        onSelectionChange(combineSelectionMasks(selection, incoming, effOp));
+        return;
+      }
+
+      marqueeDraftStateRef.current = { x: Math.round(imgX), y: Math.round(imgY), width: 0, height: 0 };
+      if (marqueeDraftRef.current) marqueeDraftRef.current.style.display = 'none';
       interactionRef.current = {
-        type: 'shape',
+        type: 'marqueeDraw',
         startClientX: e.clientX,
         startClientY: e.clientY,
         startPanX: pan.x,
@@ -517,20 +888,250 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
         startImgY: imgY,
         lastImgX: imgX,
         lastImgY: imgY,
-        overlayId: id,
+      };
+      (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+      return;
+    }
+
+    if (activeTool === 'spotHealing') {
+      const buf = createHealingMaskBuffer(baseImage.width, baseImage.height);
+      stampHealingMaskSegment(buf, imgX, imgY, imgX, imgY, healingSettings.size, healingSettings.hardness);
+      healingMaskRef.current = buf;
+      healPreviewPtsRef.current = [{ x: imgX, y: imgY }];
+      const hc = healOverlayCanvasRef.current;
+      if (hc) {
+        if (hc.width !== baseImage.width) hc.width = baseImage.width;
+        if (hc.height !== baseImage.height) hc.height = baseImage.height;
+        const hctx = hc.getContext('2d')!;
+        hctx.clearRect(0, 0, hc.width, hc.height);
+        hctx.fillStyle = 'rgba(18, 18, 22, 0.42)';
+        hctx.beginPath();
+        hctx.arc(imgX, imgY, Math.max(2, healingSettings.size / 2), 0, Math.PI * 2);
+        hctx.fill();
+      }
+
+      interactionRef.current = {
+        type: 'spotHealing',
+        startClientX: e.clientX,
+        startClientY: e.clientY,
+        startPanX: pan.x,
+        startPanY: pan.y,
+        startImgX: imgX,
+        startImgY: imgY,
+        lastImgX: imgX,
+        lastImgY: imgY,
+        hasPainted: true,
+      };
+      (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+      return;
+    }
+
+    if (activeTool === 'healingBrush') {
+      if (e.altKey) {
+        const pt = {
+          x: Math.max(0, Math.min(baseImage.width - 1, imgX)),
+          y: Math.max(0, Math.min(baseImage.height - 1, imgY)),
+        };
+        healingSourceRef.current = pt;
+        healingOffsetRef.current = null;
+        setHealSourceReticle(pt);
+        onNotify?.(`Healing source set at ${Math.round(pt.x)}, ${Math.round(pt.y)}`);
+        return;
+      }
+      if (!healingSourceRef.current) {
+        onNotify?.('Hold Alt and click on a clean area to set the Healing source point');
+        return;
+      }
+
+      const off =
+        healingSettings.aligned && healingOffsetRef.current
+          ? healingOffsetRef.current
+          : {
+              x: healingSourceRef.current.x - imgX,
+              y: healingSourceRef.current.y - imgY,
+            };
+      healingOffsetRef.current = off;
+
+      const buf = createHealingMaskBuffer(baseImage.width, baseImage.height);
+      stampHealingMaskSegment(buf, imgX, imgY, imgX, imgY, healingSettings.size, healingSettings.hardness);
+      healingMaskRef.current = buf;
+
+      // Copy current display canvas on GPU instead of re-running CPU adjustments on pointerdown
+      let tmp = healingBaseCanvasRef.current;
+      if (!tmp) {
+        tmp = document.createElement('canvas');
+        healingBaseCanvasRef.current = tmp;
+      }
+      if (tmp.width !== baseImage.width) tmp.width = baseImage.width;
+      if (tmp.height !== baseImage.height) tmp.height = baseImage.height;
+      const tctx = tmp.getContext('2d')!;
+      if (canvasRef.current) {
+        tctx.drawImage(canvasRef.current, 0, 0);
+      } else {
+        tctx.putImageData(
+          areAdjustmentsNeutral(adjustments) ? baseImage : applyAdjustmentsToImageData(baseImage, adjustments),
+          0,
+          0
+        );
+      }
+
+      const sx = imgX + off.x;
+      const sy = imgY + off.y;
+      setHealSourceReticle({ x: sx, y: sy });
+
+      const dCanvas = canvasRef.current;
+      if (dCanvas) {
+        const dctx = dCanvas.getContext('2d')!;
+        const r = Math.max(2, healingSettings.size / 2);
+        dctx.save();
+        dctx.beginPath();
+        dctx.arc(imgX, imgY, r, 0, Math.PI * 2);
+        dctx.clip();
+        dctx.drawImage(tmp, sx - r, sy - r, r * 2, r * 2, imgX - r, imgY - r, r * 2, r * 2);
+        dctx.restore();
+      }
+
+      interactionRef.current = {
+        type: 'healingBrush',
+        startClientX: e.clientX,
+        startClientY: e.clientY,
+        startPanX: pan.x,
+        startPanY: pan.y,
+        startImgX: imgX,
+        startImgY: imgY,
+        lastImgX: imgX,
+        lastImgY: imgY,
+        hasPainted: true,
+      };
+      (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+      return;
+    }
+
+    if (activeTool === 'patch' || activeTool === 'contentAwareMove') {
+      const currPoly = lassoPolyRef.current;
+      if (lassoClosedRef.current && currPoly && currPoly.length >= 3 && isPointInPolygon(imgX, imgY, currPoly)) {
+        // Prepare base canvas snapshot on GPU for silky live dragged preview
+        let tmp = healingBaseCanvasRef.current;
+        if (!tmp) {
+          tmp = document.createElement('canvas');
+          healingBaseCanvasRef.current = tmp;
+        }
+        if (tmp.width !== baseImage.width) tmp.width = baseImage.width;
+        if (tmp.height !== baseImage.height) tmp.height = baseImage.height;
+        const tctx = tmp.getContext('2d')!;
+        if (canvasRef.current) {
+          tctx.drawImage(canvasRef.current, 0, 0);
+        } else {
+          tctx.putImageData(
+            areAdjustmentsNeutral(adjustments) ? baseImage : applyAdjustmentsToImageData(baseImage, adjustments),
+            0,
+            0
+          );
+        }
+        lassoDragDeltaRef.current = { x: 0, y: 0 };
+        interactionRef.current = {
+          type: 'lassoDrag',
+          startClientX: e.clientX,
+          startClientY: e.clientY,
+          startPanX: pan.x,
+          startPanY: pan.y,
+          startImgX: imgX,
+          startImgY: imgY,
+          lastImgX: imgX,
+          lastImgY: imgY,
+        };
+        (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+        return;
+      }
+
+      // Start drawing a fresh freehand lasso selection
+      lassoClosedRef.current = false;
+      lassoDragDeltaRef.current = { x: 0, y: 0 };
+      lassoPolyRef.current = [{ x: imgX, y: imgY }];
+      drawLassoOnOverlay(lassoPolyRef.current, false, 0, 0);
+      interactionRef.current = {
+        type: 'lassoDraw',
+        startClientX: e.clientX,
+        startClientY: e.clientY,
+        startPanX: pan.x,
+        startPanY: pan.y,
+        startImgX: imgX,
+        startImgY: imgY,
+        lastImgX: imgX,
+        lastImgY: imgY,
+      };
+      (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+      return;
+    }
+
+    if (activeTool === 'redEye') {
+      redEyeBoxStateRef.current = { x: imgX, y: imgY, w: 0, h: 0 };
+      if (redEyeBoxRef.current) redEyeBoxRef.current.style.display = 'none';
+      interactionRef.current = {
+        type: 'redEye',
+        startClientX: e.clientX,
+        startClientY: e.clientY,
+        startPanX: pan.x,
+        startPanY: pan.y,
+        startImgX: imgX,
+        startImgY: imgY,
+        lastImgX: imgX,
+        lastImgY: imgY,
+      };
+      (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+      return;
+    }
+
+    if (isToningTool(activeTool)) {
+      const buf = createToningStrokeBuffer(baseImage);
+      toningBufferRef.current = buf;
+      const dirty = applyToningSegment(buf, imgX, imgY, imgX, imgY, activeTool, toningSettings);
+      if (dirty) paintDirtyToningRect(buf, dirty);
+
+      interactionRef.current = {
+        type: activeTool,
+        startClientX: e.clientX,
+        startClientY: e.clientY,
+        startPanX: pan.x,
+        startPanY: pan.y,
+        startImgX: imgX,
+        startImgY: imgY,
+        lastImgX: imgX,
+        lastImgY: imgY,
+        hasPainted: Boolean(dirty),
       };
       (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
       return;
     }
 
     if (activeTool === 'brush' || activeTool === 'eraser') {
-      const tmp = document.createElement('canvas');
-      tmp.width = baseImage.width;
-      tmp.height = baseImage.height;
+      // Reuse a single stroke canvas so pointerdown is instant (0ms GC pause)
+      let tmp = strokeCanvasRef.current;
+      if (!tmp) {
+        tmp = document.createElement('canvas');
+        strokeCanvasRef.current = tmp;
+      }
+      if (tmp.width !== baseImage.width) tmp.width = baseImage.width;
+      if (tmp.height !== baseImage.height) tmp.height = baseImage.height;
       const tctx = tmp.getContext('2d')!;
-      tctx.putImageData(baseImage, 0, 0);
+      tctx.clearRect(0, 0, tmp.width, tmp.height);
+
+      // Keep a reusable GPU snapshot of baseImage only for Eraser / final Brush composite
+      if (!baseSnapshotCanvasRef.current || baseSnapshotCanvasRef.current.src !== baseImage) {
+        const snap = baseSnapshotCanvasRef.current?.canvas || document.createElement('canvas');
+        if (snap.width !== baseImage.width) snap.width = baseImage.width;
+        if (snap.height !== baseImage.height) snap.height = baseImage.height;
+        snap.getContext('2d')!.putImageData(baseImage, 0, 0);
+        baseSnapshotCanvasRef.current = { src: baseImage, canvas: snap };
+      }
+
+      activeStrokeModeRef.current = activeTool;
+      if (activeTool === 'eraser') {
+        // Eraser needs base pixels to punch out alpha
+        tctx.drawImage(baseSnapshotCanvasRef.current.canvas, 0, 0);
+      }
+      brushLastMidRef.current = { x: imgX, y: imgY };
       paintDotOrLine(tctx, imgX, imgY, imgX + 0.1, imgY + 0.1, activeTool);
-      strokeCanvasRef.current = tmp;
 
       // Live stroke preview directly onto display canvas
       const dCanvas = canvasRef.current;
@@ -620,34 +1221,301 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
       onCursorMove(null);
     }
 
-    if ((activeTool === 'brush' || activeTool === 'eraser') && containerRef.current) {
-      const rect = containerRef.current.getBoundingClientRect();
-      setCursorRing({ x: e.clientX - rect.left, y: e.clientY - rect.top });
-    } else if (cursorRing) {
-      setCursorRing(null);
+    const ring = cursorRingRef.current;
+    if (isBrushSizedTool(activeTool) && containerRef.current && ring) {
+      const rect = containerRectRef.current || containerRef.current.getBoundingClientRect();
+      const cx = e.clientX - rect.left;
+      const cy = e.clientY - rect.top;
+      lastCursorRef.current = { x: cx, y: cy };
+      ring.style.transform = `translate3d(${cx}px, ${cy}px, 0) translate(-50%, -50%)`;
+      ring.style.opacity = activeTool === 'healingBrush' && isAltDown ? '0' : '1';
+      if (sizeHudRef.current && showSizeHud) {
+        sizeHudRef.current.style.transform = `translate3d(${cx + 16}px, ${Math.max(8, cy - 26)}px, 0)`;
+      }
+    } else if (ring) {
+      ring.style.opacity = '0';
     }
 
     const st = interactionRef.current;
     if (!st.type) return;
 
     if (st.type === 'pan') {
-      const dx = e.clientX - st.startClientX;
-      const dy = e.clientY - st.startClientY;
-      onPanChange({ x: st.startPanX + dx, y: st.startPanY + dy });
+      const nx = st.startPanX + (e.clientX - st.startClientX);
+      const ny = st.startPanY + (e.clientY - st.startClientY);
+      pendingPanRef.current = { x: nx, y: ny };
+      if (canvasWrapperRef.current) {
+        canvasWrapperRef.current.style.transform = `translate3d(${nx}px, ${ny}px, 0)`;
+      }
       return;
     }
 
-    if (st.type === 'brush' || st.type === 'eraser') {
-      const sc = strokeCanvasRef.current;
-      if (sc) {
-        paintDotOrLine(sc.getContext('2d')!, st.lastImgX, st.lastImgY, imgX, imgY, st.type);
+    if (st.type === 'marqueeMove') {
+      const dx = Math.round(imgX - st.startImgX);
+      const dy = Math.round(imgY - st.startImgY);
+      marqueeMoveDeltaRef.current = { x: dx, y: dy };
+      if (marqueeCanvasRef.current) {
+        marqueeCanvasRef.current.style.transform = `translate3d(${dx * zoom}px, ${dy * zoom}px, 0)`;
       }
-      const dc = canvasRef.current;
-      if (dc) {
-        paintDotOrLine(dc.getContext('2d')!, st.lastImgX, st.lastImgY, imgX, imgY, st.type);
+      return;
+    }
+
+    if (st.type === 'marqueeDraw') {
+      let rawDx = imgX - st.startImgX;
+      let rawDy = imgY - st.startImgY;
+
+      if (marqueeSettings.style === 'fixedRatio' && marqueeSettings.width > 0 && marqueeSettings.height > 0) {
+        const ratio = marqueeSettings.width / marqueeSettings.height;
+        const absW = Math.abs(rawDx);
+        const absH = Math.abs(rawDy);
+        if (absW / ratio > absH) {
+          rawDy = (rawDy >= 0 ? 1 : -1) * (absW / ratio);
+        } else {
+          rawDx = (rawDx >= 0 ? 1 : -1) * (absH * ratio);
+        }
+      } else if (e.shiftKey) {
+        const side = Math.max(Math.abs(rawDx), Math.abs(rawDy));
+        rawDx = (rawDx >= 0 ? 1 : -1) * side;
+        rawDy = (rawDy >= 0 ? 1 : -1) * side;
+      }
+
+      let x: number;
+      let y: number;
+      let w: number;
+      let h: number;
+      if (e.altKey) {
+        w = Math.abs(rawDx) * 2;
+        h = Math.abs(rawDy) * 2;
+        x = st.startImgX - Math.abs(rawDx);
+        y = st.startImgY - Math.abs(rawDy);
+      } else {
+        x = rawDx >= 0 ? st.startImgX : st.startImgX + rawDx;
+        y = rawDy >= 0 ? st.startImgY : st.startImgY + rawDy;
+        w = Math.abs(rawDx);
+        h = Math.abs(rawDy);
+      }
+
+      const rx = Math.round(x);
+      const ry = Math.round(y);
+      const rw = Math.round(w);
+      const rh = Math.round(h);
+      marqueeDraftStateRef.current = { x: rx, y: ry, width: rw, height: rh };
+
+      const draftEl = marqueeDraftRef.current;
+      if (draftEl) {
+        if (rw >= 1 && rh >= 1) {
+          draftEl.style.display = 'block';
+          draftEl.style.left = `${rx * zoom}px`;
+          draftEl.style.top = `${ry * zoom}px`;
+          draftEl.style.width = `${rw * zoom}px`;
+          draftEl.style.height = `${rh * zoom}px`;
+          draftEl.style.borderRadius = activeTool === 'ellipseMarquee' ? '50%' : '0px';
+        } else {
+          draftEl.style.display = 'none';
+        }
       }
       st.lastImgX = imgX;
       st.lastImgY = imgY;
+      return;
+    }
+
+    // Use coalesced pointer events when available for silky Photoshop-grade curves
+    const nativeEvt = e.nativeEvent as PointerEvent;
+    const coalesced =
+      typeof nativeEvt.getCoalescedEvents === 'function' ? nativeEvt.getCoalescedEvents() : null;
+    const samples = coalesced && coalesced.length > 0 ? coalesced : [nativeEvt];
+
+    if (st.type === 'brush' || st.type === 'eraser') {
+      const sc = strokeCanvasRef.current;
+      const dc = canvasRef.current;
+      const sctx = sc ? sc.getContext('2d') : null;
+      const dctx = dc ? dc.getContext('2d') : null;
+      const pts: Point2D[] = new Array(samples.length);
+      for (let i = 0; i < samples.length; i++) {
+        pts[i] = clientToImage(samples[i].clientX, samples[i].clientY);
+      }
+      const startMid = brushLastMidRef.current || { x: st.lastImgX, y: st.lastImgY };
+      const lastPt = { x: st.lastImgX, y: st.lastImgY };
+      let res = { lastMid: startMid, lastPt };
+      if (sctx) res = paintBatchCurve(sctx, startMid, lastPt, pts, st.type);
+      if (dctx) res = paintBatchCurve(dctx, startMid, lastPt, pts, st.type);
+      brushLastMidRef.current = res.lastMid;
+      st.lastImgX = res.lastPt.x;
+      st.lastImgY = res.lastPt.y;
+      return;
+    }
+
+    if (st.type === 'spotHealing') {
+      const buf = healingMaskRef.current;
+      const hc = healOverlayCanvasRef.current;
+      const hctx = hc ? hc.getContext('2d') : null;
+      if (hctx) {
+        hctx.save();
+        hctx.strokeStyle = 'rgba(18, 18, 22, 0.42)';
+        hctx.lineWidth = Math.max(4, healingSettings.size);
+        hctx.lineCap = 'round';
+        hctx.lineJoin = 'round';
+      }
+      for (let i = 0; i < samples.length; i++) {
+        const pt = clientToImage(samples[i].clientX, samples[i].clientY);
+        if (buf) {
+          stampHealingMaskSegment(buf, st.lastImgX, st.lastImgY, pt.x, pt.y, healingSettings.size, healingSettings.hardness);
+          st.hasPainted = true;
+        }
+        if (hctx) {
+          hctx.beginPath();
+          hctx.moveTo(st.lastImgX, st.lastImgY);
+          hctx.lineTo(pt.x, pt.y);
+          hctx.stroke();
+        }
+        st.lastImgX = pt.x;
+        st.lastImgY = pt.y;
+      }
+      if (hctx) hctx.restore();
+      return;
+    }
+
+    if (st.type === 'healingBrush') {
+      const buf = healingMaskRef.current;
+      const off = healingOffsetRef.current;
+      const srcCanvas = healingBaseCanvasRef.current;
+      const dCanvas = canvasRef.current;
+      const dctx = dCanvas ? dCanvas.getContext('2d') : null;
+      const r = Math.max(2, healingSettings.size / 2);
+
+      if (buf && off) {
+        for (let i = 0; i < samples.length; i++) {
+          const pt = clientToImage(samples[i].clientX, samples[i].clientY);
+          stampHealingMaskSegment(buf, st.lastImgX, st.lastImgY, pt.x, pt.y, healingSettings.size, healingSettings.hardness);
+          st.hasPainted = true;
+
+          if (dctx && srcCanvas) {
+            const dist = Math.hypot(pt.x - st.lastImgX, pt.y - st.lastImgY);
+            const steps = Math.max(1, Math.ceil(dist / Math.max(2, r * 0.35)));
+            for (let s = 1; s <= steps; s++) {
+              const t = s / steps;
+              const px = st.lastImgX + (pt.x - st.lastImgX) * t;
+              const py = st.lastImgY + (pt.y - st.lastImgY) * t;
+              const qx = px + off.x;
+              const qy = py + off.y;
+              dctx.save();
+              dctx.beginPath();
+              dctx.arc(px, py, r, 0, Math.PI * 2);
+              dctx.clip();
+              dctx.drawImage(srcCanvas, qx - r, qy - r, r * 2, r * 2, px - r, py - r, r * 2, r * 2);
+              dctx.restore();
+            }
+          }
+          st.lastImgX = pt.x;
+          st.lastImgY = pt.y;
+        }
+        setHealSourceReticle({ x: st.lastImgX + off.x, y: st.lastImgY + off.y });
+      }
+      return;
+    }
+
+    if (st.type === 'lassoDraw') {
+      const poly = lassoPolyRef.current || [];
+      const last = poly[poly.length - 1];
+      if (!last || Math.hypot(imgX - last.x, imgY - last.y) >= 3) {
+        poly.push({ x: imgX, y: imgY });
+        lassoPolyRef.current = poly;
+        drawLassoOnOverlay(poly, false, 0, 0);
+      }
+      st.lastImgX = imgX;
+      st.lastImgY = imgY;
+      return;
+    }
+
+    if (st.type === 'lassoDrag' && lassoPolyRef.current && lassoPolyRef.current.length >= 3) {
+      const poly = lassoPolyRef.current;
+      const dx = imgX - st.startImgX;
+      const dy = imgY - st.startImgY;
+      lassoDragDeltaRef.current = { x: dx, y: dy };
+
+      // Live Photoshop preview inside the polygon!
+      const dCanvas = canvasRef.current;
+      const srcCanvas = healingBaseCanvasRef.current;
+      if (dCanvas && srcCanvas) {
+        const dctx = dCanvas.getContext('2d')!;
+        dctx.drawImage(srcCanvas, 0, 0);
+        dctx.save();
+        dctx.beginPath();
+        const isPatchSource = activeTool === 'patch' && healingSettings.patchMode === 'source';
+        const shiftX = isPatchSource ? 0 : dx;
+        const shiftY = isPatchSource ? 0 : dy;
+        dctx.moveTo(poly[0].x + shiftX, poly[0].y + shiftY);
+        for (let i = 1; i < poly.length; i++) {
+          dctx.lineTo(poly[i].x + shiftX, poly[i].y + shiftY);
+        }
+        dctx.closePath();
+        dctx.clip();
+        if (isPatchSource) {
+          dctx.drawImage(srcCanvas, -dx, -dy);
+        } else {
+          dctx.drawImage(srcCanvas, dx, dy);
+        }
+        dctx.restore();
+        if (overlays.length > 0) drawOverlaysToContext(dctx, overlays);
+      }
+      drawLassoOnOverlay(poly, true, dx, dy);
+      return;
+    }
+
+    if (st.type === 'redEye') {
+      const x = Math.min(st.startImgX, imgX);
+      const y = Math.min(st.startImgY, imgY);
+      const w = Math.abs(imgX - st.startImgX);
+      const h = Math.abs(imgY - st.startImgY);
+      redEyeBoxStateRef.current = { x, y, w, h };
+      const boxEl = redEyeBoxRef.current;
+      if (boxEl) {
+        if (w > 2 || h > 2) {
+          boxEl.style.display = 'block';
+          boxEl.style.left = `${x * zoom}px`;
+          boxEl.style.top = `${y * zoom}px`;
+          boxEl.style.width = `${w * zoom}px`;
+          boxEl.style.height = `${h * zoom}px`;
+        } else {
+          boxEl.style.display = 'none';
+        }
+      }
+      return;
+    }
+
+    if (st.type === 'dodge' || st.type === 'burn' || st.type === 'sponge') {
+      const buf = toningBufferRef.current;
+      if (buf) {
+        for (let i = 0; i < samples.length; i++) {
+          const pt = clientToImage(samples[i].clientX, samples[i].clientY);
+          const dirty = applyToningSegment(buf, st.lastImgX, st.lastImgY, pt.x, pt.y, st.type, toningSettings);
+          if (dirty) {
+            st.hasPainted = true;
+            const prev = pendingToningDirtyRef.current;
+            if (!prev) {
+              pendingToningDirtyRef.current = dirty;
+            } else {
+              const x0 = Math.min(prev.x, dirty.x);
+              const y0 = Math.min(prev.y, dirty.y);
+              const x1 = Math.max(prev.x + prev.w, dirty.x + dirty.w);
+              const y1 = Math.max(prev.y + prev.h, dirty.y + dirty.h);
+              pendingToningDirtyRef.current = { x: x0, y: y0, w: x1 - x0, h: y1 - y0 };
+            }
+          }
+          st.lastImgX = pt.x;
+          st.lastImgY = pt.y;
+        }
+        // Flush toning dirty rect at most once per animation frame
+        if (pendingToningDirtyRef.current && toningRafRef.current === null) {
+          toningRafRef.current = window.requestAnimationFrame(() => {
+            toningRafRef.current = null;
+            const d = pendingToningDirtyRef.current;
+            pendingToningDirtyRef.current = null;
+            if (d && toningBufferRef.current) {
+              paintDirtyToningRect(toningBufferRef.current, d);
+            }
+          });
+        }
+      }
       return;
     }
 
@@ -662,23 +1530,6 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
         },
         false
       );
-      return;
-    }
-
-    if (st.type === 'shape' && st.overlayId) {
-      setDraftShape({
-        id: st.overlayId,
-        kind: 'shape',
-        shape: shapeSettings.shape,
-        x: Math.round(st.startImgX),
-        y: Math.round(st.startImgY),
-        width: Math.round(imgX - st.startImgX),
-        height: Math.round(imgY - st.startImgY),
-        strokeColor: shapeSettings.strokeColor,
-        fillColor: shapeSettings.fillColor,
-        fillEnabled: shapeSettings.fillEnabled,
-        strokeWidth: shapeSettings.strokeWidth,
-      });
       return;
     }
 
@@ -737,20 +1588,172 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
     }
   };
 
-  const handlePointerUp = () => {
+  const handlePointerUp = (e: React.PointerEvent) => {
     const st = interactionRef.current;
-    if ((st.type === 'brush' || st.type === 'eraser') && st.hasPainted && strokeCanvasRef.current && baseImage) {
-      const nextImg = strokeCanvasRef.current.getContext('2d')!.getImageData(0, 0, baseImage.width, baseImage.height);
-      onCommitStroke(nextImg, st.type === 'brush' ? 'Brush Stroke' : 'Eraser Stroke');
-      strokeCanvasRef.current = null;
+
+    if (st.type === 'pan' && pendingPanRef.current) {
+      const finalPan = pendingPanRef.current;
+      pendingPanRef.current = null;
+      onPanChange(finalPan);
     }
 
-    if (st.type === 'shape' && draftShape) {
-      if (draftShape.kind === 'shape' && (Math.abs(draftShape.width) > 4 || Math.abs(draftShape.height) > 4)) {
-        onAddOverlay(draftShape);
-        onSelectOverlay(draftShape.id);
+    if (st.type === 'marqueeMove' && selection) {
+      const mv = marqueeMoveDeltaRef.current;
+      marqueeMoveDeltaRef.current = { x: 0, y: 0 };
+      if (marqueeCanvasRef.current) {
+        marqueeCanvasRef.current.style.transform = '';
       }
-      setDraftShape(null);
+      if (mv.x === 0 && mv.y === 0) {
+        // Simple click inside selection with New mode deselects (just like Photoshop)
+        onSelectionChange(null);
+      } else {
+        onSelectionChange(translateSelectionMask(selection, mv.x, mv.y));
+      }
+    }
+
+    if (st.type === 'marqueeDraw' && baseImage) {
+      const draft = marqueeDraftStateRef.current;
+      marqueeDraftStateRef.current = null;
+      if (marqueeDraftRef.current) marqueeDraftRef.current.style.display = 'none';
+      if (!draft || draft.width < 2 || draft.height < 2) {
+        // Plain click clears selection when in New mode
+        if (marqueeSettings.operation === 'new' && !e.shiftKey && !e.altKey) {
+          onSelectionChange(null);
+        }
+      } else {
+        const clampedX = Math.max(0, Math.min(baseImage.width - 1, draft.x));
+        const clampedY = Math.max(0, Math.min(baseImage.height - 1, draft.y));
+        const clampedW = Math.min(baseImage.width - clampedX, draft.x + draft.width - clampedX);
+        const clampedH = Math.min(baseImage.height - clampedY, draft.y + draft.height - clampedY);
+        if (clampedW >= 1 && clampedH >= 1) {
+          const rect: CropRect = { x: clampedX, y: clampedY, width: clampedW, height: clampedH };
+          const incoming =
+            activeTool === 'ellipseMarquee'
+              ? createEllipseSelectionMask(baseImage.width, baseImage.height, rect, marqueeSettings.feather, marqueeSettings.antiAlias)
+              : createRectSelectionMask(baseImage.width, baseImage.height, rect, marqueeSettings.feather);
+          const effOp = marqueeSettings.operation;
+          onSelectionChange(combineSelectionMasks(selection, incoming, effOp));
+        }
+      }
+    }
+
+    if ((st.type === 'brush' || st.type === 'eraser') && st.hasPainted && strokeCanvasRef.current && baseImage) {
+      const sc = strokeCanvasRef.current;
+      let nextImg: ImageData;
+      if (st.type === 'brush' && baseSnapshotCanvasRef.current) {
+        // Composite brush stroke overlay onto clean base snapshot
+        const snap = baseSnapshotCanvasRef.current.canvas;
+        const sctx = snap.getContext('2d')!;
+        sctx.drawImage(sc, 0, 0);
+        nextImg = sctx.getImageData(0, 0, baseImage.width, baseImage.height);
+        // Mark snapshot dirty so next stroke re-syncs cleanly
+        baseSnapshotCanvasRef.current = null;
+      } else {
+        nextImg = sc.getContext('2d')!.getImageData(0, 0, baseImage.width, baseImage.height);
+        baseSnapshotCanvasRef.current = null;
+      }
+      activeStrokeModeRef.current = null;
+      onCommitStroke(nextImg, st.type === 'brush' ? 'Brush Stroke' : 'Eraser Stroke');
+    }
+
+    if (st.type === 'spotHealing' && healingMaskRef.current && baseImage) {
+      if (st.hasPainted) {
+        const healed = applySpotHealingStroke(baseImage, healingMaskRef.current, healingSettings);
+        onCommitStroke(healed, 'Spot Healing');
+      }
+      healingMaskRef.current = null;
+      healPreviewPtsRef.current = [];
+      clearHealOverlayCanvas();
+    }
+
+    if (st.type === 'healingBrush' && healingMaskRef.current && healingOffsetRef.current && baseImage) {
+      if (st.hasPainted) {
+        const healed = applyHealingBrushStroke(
+          baseImage,
+          healingMaskRef.current,
+          healingOffsetRef.current.x,
+          healingOffsetRef.current.y,
+          healingSettings
+        );
+        onCommitStroke(healed, 'Healing Brush');
+      }
+      healingMaskRef.current = null;
+    }
+
+    if (st.type === 'lassoDraw') {
+      const poly = lassoPolyRef.current;
+      if (poly && poly.length >= 4) {
+        lassoClosedRef.current = true;
+        drawLassoOnOverlay(poly, true, 0, 0);
+      } else {
+        lassoPolyRef.current = null;
+        lassoClosedRef.current = false;
+        clearHealOverlayCanvas();
+      }
+    }
+
+    if (st.type === 'lassoDrag' && lassoPolyRef.current && lassoPolyRef.current.length >= 3 && baseImage) {
+      const poly = lassoPolyRef.current;
+      const delta = lassoDragDeltaRef.current;
+      const moved = Math.hypot(delta.x, delta.y);
+      if (moved >= 3) {
+        const updated =
+          activeTool === 'patch'
+            ? applyPatchTool(baseImage, poly, delta.x, delta.y, healingSettings.patchMode)
+            : applyContentAwareMove(
+                baseImage,
+                poly,
+                delta.x,
+                delta.y,
+                healingSettings.moveMode
+              );
+        onCommitStroke(updated, activeTool === 'patch' ? 'Patch Tool' : 'Content-Aware Move');
+      } else {
+        redrawBaseSnapshot();
+      }
+      lassoPolyRef.current = null;
+      lassoClosedRef.current = false;
+      lassoDragDeltaRef.current = { x: 0, y: 0 };
+      clearHealOverlayCanvas();
+    }
+
+    if (st.type === 'redEye' && baseImage) {
+      const box = redEyeBoxStateRef.current;
+      redEyeBoxStateRef.current = null;
+      if (redEyeBoxRef.current) redEyeBoxRef.current.style.display = 'none';
+      let region: { x: number; y: number; w: number; h: number };
+      if (box && box.w >= 8 && box.h >= 8) {
+        region = box;
+      } else {
+        const autoSize = Math.max(24, Math.round(healingSettings.pupilSize * 1.1));
+        region = {
+          x: st.startImgX - autoSize / 2,
+          y: st.startImgY - autoSize / 2,
+          w: autoSize,
+          h: autoSize,
+        };
+      }
+      const { result, changed } = applyRedEyeFix(baseImage, region, healingSettings.pupilSize, healingSettings.darkenAmount);
+      if (changed) {
+        onCommitStroke(result, 'Red Eye Removal');
+        onNotify?.('Red-eye removed');
+      } else {
+        onNotify?.('No red-eye pixels detected in selected area');
+      }
+    }
+
+    if ((st.type === 'dodge' || st.type === 'burn' || st.type === 'sponge') && toningBufferRef.current) {
+      if (toningRafRef.current !== null) {
+        window.cancelAnimationFrame(toningRafRef.current);
+        toningRafRef.current = null;
+      }
+      pendingToningDirtyRef.current = null;
+      if (st.hasPainted) {
+        const label =
+          st.type === 'dodge' ? 'Dodge Stroke' : st.type === 'burn' ? 'Burn Stroke' : 'Sponge Stroke';
+        onCommitStroke(toningBufferRef.current.work, label);
+      }
+      toningBufferRef.current = null;
     }
 
     if (st.type === 'moveOverlay' && st.overlayId) {
@@ -784,19 +1787,100 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
     }
   };
 
+  // Animate Photoshop marching ants directly on canvas — ZERO React re-renders, ZERO full-res ImageData allocs
+  useEffect(() => {
+    const mc = marqueeCanvasRef.current;
+    if (!mc || !baseImage) return;
+    if (mc.width !== baseImage.width) mc.width = baseImage.width;
+    if (mc.height !== baseImage.height) mc.height = baseImage.height;
+    const mctx = mc.getContext('2d');
+    if (!mctx) return;
+
+    if (!selection || !selection.bounds) {
+      mctx.clearRect(0, 0, mc.width, mc.height);
+      return;
+    }
+
+    const edges = getSelectionEdgePixels(selection);
+    if (edges.length === 0) {
+      mctx.clearRect(0, 0, mc.width, mc.height);
+      return;
+    }
+
+    const dashScale = Math.max(1, Math.round(4 / Math.max(0.2, zoom)));
+    const phaseStep = Math.max(1, Math.round(dashScale * 0.4));
+    const useFillRect = edges.length <= 25000;
+    const bounds = selection.bounds;
+    const boxImg = useFillRect ? null : mctx.createImageData(bounds.width, bounds.height);
+
+    let phase = 0;
+    const paint = () => {
+      const phaseShift = phase * phaseStep;
+      if (useFillRect) {
+        mctx.clearRect(0, 0, mc.width, mc.height);
+        mctx.fillStyle = 'rgba(0,0,0,0.96)';
+        for (let i = 0; i < edges.length; i++) {
+          const packed = edges[i];
+          const y = packed >>> 16;
+          const x = packed & 0xffff;
+          if ((((x + y + phaseShift) / dashScale) | 0) & 1) continue;
+          mctx.fillRect(x, y, 1, 1);
+        }
+        mctx.fillStyle = 'rgba(255,255,255,0.96)';
+        for (let i = 0; i < edges.length; i++) {
+          const packed = edges[i];
+          const y = packed >>> 16;
+          const x = packed & 0xffff;
+          if (!((((x + y + phaseShift) / dashScale) | 0) & 1)) continue;
+          mctx.fillRect(x, y, 1, 1);
+        }
+      } else if (boxImg) {
+        const data = boxImg.data;
+        data.fill(0);
+        const bw = bounds.width;
+        const bx = bounds.x;
+        const by = bounds.y;
+        for (let i = 0; i < edges.length; i++) {
+          const packed = edges[i];
+          const y = packed >>> 16;
+          const x = packed & 0xffff;
+          const isWhite = (((x + y + phaseShift) / dashScale) | 0) & 1;
+          const off = ((y - by) * bw + (x - bx)) * 4;
+          const c = isWhite ? 255 : 0;
+          data[off] = c;
+          data[off + 1] = c;
+          data[off + 2] = c;
+          data[off + 3] = 245;
+        }
+        mctx.clearRect(0, 0, mc.width, mc.height);
+        mctx.putImageData(boxImg, bx, by);
+      }
+      phase = (phase + 1) & 7;
+    };
+
+    paint();
+    const id = window.setInterval(paint, 150);
+    return () => window.clearInterval(id);
+  }, [selection, baseImage, zoom]);
+
   const cursorClass = isSpacePressedRef.current
     ? 'cursor-grab'
     : activeTool === 'colorPicker'
+    ? ''
+    : activeTool === 'healingBrush' && isAltDown
     ? 'cursor-crosshair'
-    : activeTool === 'text'
-    ? 'cursor-text'
-    : activeTool === 'shape'
-    ? 'cursor-crosshair'
-    : activeTool === 'brush' || activeTool === 'eraser'
+    : isBrushSizedTool(activeTool)
     ? 'cursor-none'
+    : isMarqueeTool(activeTool) || activeTool === 'patch' || activeTool === 'contentAwareMove' || activeTool === 'redEye'
+    ? 'cursor-crosshair'
     : activeTool === 'move'
     ? 'cursor-grab'
     : 'cursor-default';
+
+  const customCursorStyle: React.CSSProperties | undefined =
+    baseImage && !isSpacePressedRef.current && activeTool === 'colorPicker'
+      ? { cursor: EYEDROPPER_CURSOR }
+      : undefined;
 
   const rulersActive = showRulers;
 
@@ -813,7 +1897,7 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
               zoom={zoom}
               dpi={dpi}
               unit={rulerUnit}
-              cursorOffset={rulerCursor ? rulerCursor.x : null}
+              cursorLineRef={hRulerLineRef}
               onStartCreateGuide={handleStartCreateGuide}
             />
           </div>
@@ -830,7 +1914,7 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
               zoom={zoom}
               dpi={dpi}
               unit={rulerUnit}
-              cursorOffset={rulerCursor ? rulerCursor.y : null}
+              cursorLineRef={vRulerLineRef}
               onStartCreateGuide={handleStartCreateGuide}
             />
           </div>
@@ -839,23 +1923,35 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
         <main
           ref={containerRef}
           onWheel={handleWheel}
+          onPointerEnter={refreshCachedRects}
           onPointerDown={handlePointerDown}
           onPointerMove={(e) => {
             if (containerRef.current) {
-              const r = containerRef.current.getBoundingClientRect();
-              setRulerCursor({ x: e.clientX - r.left, y: e.clientY - r.top });
+              const r = containerRectRef.current || containerRef.current.getBoundingClientRect();
+              const rx = e.clientX - r.left;
+              const ry = e.clientY - r.top;
+              if (hRulerLineRef.current) {
+                hRulerLineRef.current.style.transform = `translate3d(${rx}px, 0, 0)`;
+                hRulerLineRef.current.style.opacity = '1';
+              }
+              if (vRulerLineRef.current) {
+                vRulerLineRef.current.style.transform = `translate3d(0, ${ry}px, 0)`;
+                vRulerLineRef.current.style.opacity = '1';
+              }
             }
             handlePointerMove(e);
           }}
           onPointerUp={handlePointerUp}
           onPointerLeave={() => {
-            setCursorRing(null);
-            setRulerCursor(null);
+            if (cursorRingRef.current) cursorRingRef.current.style.opacity = '0';
+            if (hRulerLineRef.current) hRulerLineRef.current.style.opacity = '0';
+            if (vRulerLineRef.current) vRulerLineRef.current.style.opacity = '0';
             onCursorMove(null);
           }}
           onDragOver={handleDragOver}
           onDragLeave={() => setIsDraggingFile(false)}
           onDrop={handleDrop}
+          style={customCursorStyle}
           className={`relative flex-1 overflow-hidden bg-slate-200 dark:bg-[#282828] flex items-center justify-center select-none ${
             baseImage ? cursorClass : ''
           } ${isDraggingFile ? 'ring-2 ring-inset ring-blue-500' : ''}`}
@@ -901,17 +1997,88 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
         </div>
       ) : (
         <div
+          ref={canvasWrapperRef}
           className="relative shadow-2xl shrink-0 flex-none"
           style={{
-            transform: `translate(${pan.x}px, ${pan.y}px)`,
+            transform: `translate3d(${pan.x}px, ${pan.y}px, 0)`,
             width: baseImage.width * zoom,
             height: baseImage.height * zoom,
+            willChange: 'transform',
           }}
         >
           <canvas
             ref={canvasRef}
             className="studio-checkerboard block w-full h-full"
             style={{ imageRendering: zoom > 2.5 ? 'pixelated' : 'auto' }}
+          />
+
+          {/* Fast 2D Canvas Overlay for Spot Healing stroke & Patch/Move lasso (zero React re-renders) */}
+          <canvas
+            ref={healOverlayCanvasRef}
+            className="absolute inset-0 w-full h-full pointer-events-none"
+          />
+
+          {/* Healing Brush Alt+Click source sample crosshair */}
+          {activeTool === 'healingBrush' && healSourceReticle && (
+            <svg
+              viewBox={`0 0 ${baseImage.width} ${baseImage.height}`}
+              className="absolute inset-0 w-full h-full pointer-events-none"
+            >
+              <g strokeWidth={Math.max(1.2, 1.5 / Math.max(0.25, zoom))}>
+                <line
+                  x1={healSourceReticle.x - 10 / Math.max(0.25, zoom)}
+                  y1={healSourceReticle.y}
+                  x2={healSourceReticle.x + 10 / Math.max(0.25, zoom)}
+                  y2={healSourceReticle.y}
+                  stroke="#000000"
+                  opacity={0.75}
+                />
+                <line
+                  x1={healSourceReticle.x}
+                  y1={healSourceReticle.y - 10 / Math.max(0.25, zoom)}
+                  x2={healSourceReticle.x}
+                  y2={healSourceReticle.y + 10 / Math.max(0.25, zoom)}
+                  stroke="#000000"
+                  opacity={0.75}
+                />
+                <line
+                  x1={healSourceReticle.x - 8 / Math.max(0.25, zoom)}
+                  y1={healSourceReticle.y}
+                  x2={healSourceReticle.x + 8 / Math.max(0.25, zoom)}
+                  y2={healSourceReticle.y}
+                  stroke="#ffffff"
+                />
+                <line
+                  x1={healSourceReticle.x}
+                  y1={healSourceReticle.y - 8 / Math.max(0.25, zoom)}
+                  x2={healSourceReticle.x}
+                  y2={healSourceReticle.y + 8 / Math.max(0.25, zoom)}
+                  stroke="#ffffff"
+                />
+              </g>
+            </svg>
+          )}
+
+          {/* Direct-DOM Red Eye drag region box */}
+          <div
+            ref={redEyeBoxRef}
+            className="hidden absolute pointer-events-none border border-dashed border-blue-500 bg-blue-500/15"
+          />
+
+          {/* Animated Photoshop Marching-Ants Selection Overlay */}
+          <canvas
+            ref={marqueeCanvasRef}
+            className="absolute inset-0 w-full h-full pointer-events-none"
+            style={{
+              imageRendering: 'pixelated',
+              willChange: 'transform',
+            }}
+          />
+
+          {/* Direct-DOM Live Marquee Drag Preview Outline (zero React re-renders) */}
+          <div
+            ref={marqueeDraftRef}
+            className="hidden absolute pointer-events-none border border-white outline-1 outline-dashed outline-black/85 bg-blue-500/10"
           />
 
           {/* Interactive Crop Overlay */}
@@ -991,18 +2158,34 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
         </div>
       )}
 
-      {/* Brush / Eraser Cursor Preview Ring */}
-      {baseImage && cursorRing && (activeTool === 'brush' || activeTool === 'eraser') && (
+      {/* GPU-composited Brush / Eraser / Toning / Healing Cursor Preview Ring */}
+      <div
+        ref={cursorRingRef}
+        className="pointer-events-none absolute top-0 left-0 rounded-full border border-white mix-blend-difference opacity-0"
+        style={{
+          willChange: 'transform',
+          transform: 'translate3d(-100px, -100px, 0) translate(-50%, -50%)',
+        }}
+      />
+
+      {/* Brief live Brush Size HUD pill when resizing via [ / ] or { / } */}
+      {baseImage && showSizeHud && brushSizeFeedback && isBrushSizedTool(activeTool) && (
         <div
-          className="pointer-events-none absolute rounded-full border border-white mix-blend-difference"
-          style={{
-            left: cursorRing.x,
-            top: cursorRing.y,
-            width: Math.max(4, brushSettings.size * zoom),
-            height: Math.max(4, brushSettings.size * zoom),
-            transform: 'translate(-50%, -50%)',
-          }}
-        />
+          ref={sizeHudRef}
+          className="pointer-events-none absolute top-0 left-0 z-40 px-2 py-0.5 rounded bg-black/80 text-white text-[11px] font-mono tabular-nums shadow-md border border-white/15"
+          style={
+            lastCursorRef.current
+              ? {
+                  transform: `translate3d(${lastCursorRef.current.x + 16}px, ${Math.max(
+                    8,
+                    lastCursorRef.current.y - 26
+                  )}px, 0)`,
+                }
+              : { left: '50%', top: 14, transform: 'translateX(-50%)' }
+          }
+        >
+          {brushSizeFeedback.size} px
+        </div>
       )}
 
       {/* Photoshop Cyan Ruler Guides & Drag Tooltip */}
@@ -1022,4 +2205,4 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
       </div>
     </div>
   );
-};
+});

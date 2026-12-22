@@ -17,7 +17,7 @@ interface DocumentTabsBarProps {
   onCloseTab: (id: string) => void;
 }
 
-export const DocumentTabsBar: React.FC<DocumentTabsBarProps> = ({
+export const DocumentTabsBar: React.FC<DocumentTabsBarProps> = React.memo(({
   tabs,
   activeId,
   onSelectTab,
@@ -77,4 +77,4 @@ export const DocumentTabsBar: React.FC<DocumentTabsBarProps> = ({
       })}
     </div>
   );
-};
+});

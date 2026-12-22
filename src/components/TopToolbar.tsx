@@ -86,7 +86,7 @@ const STUDIO_MODES: Array<{ id: StudioMode; label: string }> = [
   { id: 'upgrade', label: 'Image Upgrade' },
 ];
 
-export const TopToolbar: React.FC<TopToolbarProps> = ({
+export const TopToolbar: React.FC<TopToolbarProps> = React.memo(({
   studioMode,
   colorMode,
   onChangeMode,
@@ -536,4 +536,4 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({
       </div>
     </header>
   );
-};
+});

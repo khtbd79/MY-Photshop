@@ -51,14 +51,16 @@ function applyBoxBlur(src: Uint8ClampedArray, width: number, height: number, rad
   const r = Math.max(1, Math.min(20, Math.round(radius)));
   const temp = new Uint8ClampedArray(src.length);
   const dst = new Uint8ClampedArray(src.length);
-  const windowSize = r * 2 + 1;
+  const invWindow = 1 / (r * 2 + 1);
+  const maxX = width - 1;
+  const maxY = height - 1;
 
   // Horizontal pass
   for (let y = 0; y < height; y++) {
     let sr = 0, sg = 0, sb = 0, sa = 0;
     const rowOffset = y * width;
     for (let k = -r; k <= r; k++) {
-      const cx = k < 0 ? 0 : k >= width ? width - 1 : k;
+      const cx = k < 0 ? 0 : k >= width ? maxX : k;
       const idx = (rowOffset + cx) * 4;
       sr += src[idx];
       sg += src[idx + 1];
@@ -67,13 +69,13 @@ function applyBoxBlur(src: Uint8ClampedArray, width: number, height: number, rad
     }
     for (let x = 0; x < width; x++) {
       const idx = (rowOffset + x) * 4;
-      temp[idx] = sr / windowSize;
-      temp[idx + 1] = sg / windowSize;
-      temp[idx + 2] = sb / windowSize;
-      temp[idx + 3] = sa / windowSize;
+      temp[idx] = sr * invWindow;
+      temp[idx + 1] = sg * invWindow;
+      temp[idx + 2] = sb * invWindow;
+      temp[idx + 3] = sa * invWindow;
 
       const outX = x - r < 0 ? 0 : x - r;
-      const inX = x + r + 1 >= width ? width - 1 : x + r + 1;
+      const inX = x + r + 1 >= width ? maxX : x + r + 1;
       const outIdx = (rowOffset + outX) * 4;
       const inIdx = (rowOffset + inX) * 4;
       sr += src[inIdx] - src[outIdx];
@@ -87,7 +89,7 @@ function applyBoxBlur(src: Uint8ClampedArray, width: number, height: number, rad
   for (let x = 0; x < width; x++) {
     let sr = 0, sg = 0, sb = 0, sa = 0;
     for (let k = -r; k <= r; k++) {
-      const cy = k < 0 ? 0 : k >= height ? height - 1 : k;
+      const cy = k < 0 ? 0 : k >= height ? maxY : k;
       const idx = (cy * width + x) * 4;
       sr += temp[idx];
       sg += temp[idx + 1];
@@ -96,13 +98,13 @@ function applyBoxBlur(src: Uint8ClampedArray, width: number, height: number, rad
     }
     for (let y = 0; y < height; y++) {
       const idx = (y * width + x) * 4;
-      dst[idx] = sr / windowSize;
-      dst[idx + 1] = sg / windowSize;
-      dst[idx + 2] = sb / windowSize;
-      dst[idx + 3] = sa / windowSize;
+      dst[idx] = sr * invWindow;
+      dst[idx + 1] = sg * invWindow;
+      dst[idx + 2] = sb * invWindow;
+      dst[idx + 3] = sa * invWindow;
 
       const outY = y - r < 0 ? 0 : y - r;
-      const inY = y + r + 1 >= height ? height - 1 : y + r + 1;
+      const inY = y + r + 1 >= height ? maxY : y + r + 1;
       const outIdx = (outY * width + x) * 4;
       const inIdx = (inY * width + x) * 4;
       sr += temp[inIdx] - temp[outIdx];
@@ -116,35 +118,39 @@ function applyBoxBlur(src: Uint8ClampedArray, width: number, height: number, rad
 }
 
 /**
- * Edge-preserving bilateral-lite 3x3 noise reduction.
+ * Edge-preserving bilateral-lite 3x3 noise reduction (fast inline clamping).
  */
 function applyNoiseReduction(src: Uint8ClampedArray, width: number, height: number, strength: number): Uint8ClampedArray<ArrayBuffer> {
   const dst = new Uint8ClampedArray(src.length);
-  const threshold = 10 + strength * 0.65;
-  const blend = Math.min(1, strength / 100);
+  const thr3 = (10 + strength * 0.65) * 3;
+  const blend = strength >= 100 ? 1 : strength * 0.01;
+  const invBlend = 1 - blend;
+  const stride = width * 4;
 
   for (let y = 0; y < height; y++) {
+    const rowOff = y * stride;
+    const hasUp = y > 0;
+    const hasDn = y < height - 1;
     for (let x = 0; x < width; x++) {
-      const idx = (y * width + x) * 4;
+      const idx = rowOff + x * 4;
       const cr = src[idx];
       const cg = src[idx + 1];
       const cb = src[idx + 2];
       const ca = src[idx + 3];
 
       let sumR = cr, sumG = cg, sumB = cb, count = 1;
-      for (let dy = -1; dy <= 1; dy++) {
-        const ny = y + dy;
-        if (ny < 0 || ny >= height) continue;
-        for (let dx = -1; dx <= 1; dx++) {
-          if (dx === 0 && dy === 0) continue;
-          const nx = x + dx;
-          if (nx < 0 || nx >= width) continue;
-          const nIdx = (ny * width + nx) * 4;
-          const diff =
-            Math.abs(src[nIdx] - cr) +
-            Math.abs(src[nIdx + 1] - cg) +
-            Math.abs(src[nIdx + 2] - cb);
-          if (diff <= threshold * 3) {
+      for (let dy = hasUp ? -1 : 0; dy <= (hasDn ? 1 : 0); dy++) {
+        const nRow = (y + dy) * stride;
+        const x0 = x > 0 ? x - 1 : 0;
+        const x1 = x < width - 1 ? x + 1 : width - 1;
+        for (let nx = x0; nx <= x1; nx++) {
+          if (dy === 0 && nx === x) continue;
+          const nIdx = nRow + nx * 4;
+          const dr = src[nIdx] - cr;
+          const dg = src[nIdx + 1] - cg;
+          const db = src[nIdx + 2] - cb;
+          const diff = (dr < 0 ? -dr : dr) + (dg < 0 ? -dg : dg) + (db < 0 ? -db : db);
+          if (diff <= thr3) {
             sumR += src[nIdx];
             sumG += src[nIdx + 1];
             sumB += src[nIdx + 2];
@@ -153,9 +159,13 @@ function applyNoiseReduction(src: Uint8ClampedArray, width: number, height: numb
         }
       }
 
-      dst[idx] = clampByte(cr * (1 - blend) + (sumR / count) * blend);
-      dst[idx + 1] = clampByte(cg * (1 - blend) + (sumG / count) * blend);
-      dst[idx + 2] = clampByte(cb * (1 - blend) + (sumB / count) * blend);
+      const invC = 1 / count;
+      const nr = cr * invBlend + sumR * invC * blend;
+      const ng = cg * invBlend + sumG * invC * blend;
+      const nb = cb * invBlend + sumB * invC * blend;
+      dst[idx] = nr <= 0 ? 0 : nr >= 255 ? 255 : (nr + 0.5) | 0;
+      dst[idx + 1] = ng <= 0 ? 0 : ng >= 255 ? 255 : (ng + 0.5) | 0;
+      dst[idx + 2] = nb <= 0 ? 0 : nb >= 255 ? 255 : (nb + 0.5) | 0;
       dst[idx + 3] = ca;
     }
   }
@@ -164,35 +174,53 @@ function applyNoiseReduction(src: Uint8ClampedArray, width: number, height: numb
 }
 
 /**
- * Unsharp-mask sharpening using a 3x3 neighbor average.
+ * Unsharp-mask sharpening using a 3x3 neighbor average (fast inline clamping).
  */
 function applySharpness(src: Uint8ClampedArray, width: number, height: number, amount: number): Uint8ClampedArray<ArrayBuffer> {
   const dst = new Uint8ClampedArray(src.length);
-  const k = (amount / 100) * 1.65;
+  const k = (amount / 100) * 1.65 * 2.2;
+  const stride = width * 4;
 
-  for (let y = 0; y < height; y++) {
-    for (let x = 0; x < width; x++) {
-      const idx = (y * width + x) * 4;
-      if (y === 0 || x === 0 || y === height - 1 || x === width - 1) {
-        dst[idx] = src[idx];
-        dst[idx + 1] = src[idx + 1];
-        dst[idx + 2] = src[idx + 2];
-        dst[idx + 3] = src[idx + 3];
-        continue;
-      }
+  // Copy top & bottom border rows fast
+  dst.set(src.subarray(0, stride), 0);
+  if (height > 1) {
+    const lastRow = (height - 1) * stride;
+    dst.set(src.subarray(lastRow, lastRow + stride), lastRow);
+  }
 
-      const up = ((y - 1) * width + x) * 4;
-      const dn = ((y + 1) * width + x) * 4;
-      const lf = (y * width + (x - 1)) * 4;
-      const rt = (y * width + (x + 1)) * 4;
+  for (let y = 1; y < height - 1; y++) {
+    const rowOff = y * stride;
+    // Left border pixel
+    dst[rowOff] = src[rowOff];
+    dst[rowOff + 1] = src[rowOff + 1];
+    dst[rowOff + 2] = src[rowOff + 2];
+    dst[rowOff + 3] = src[rowOff + 3];
 
-      for (let c = 0; c < 3; c++) {
-        const center = src[idx + c];
-        const avg = (src[up + c] + src[dn + c] + src[lf + c] + src[rt + c]) * 0.25;
-        dst[idx + c] = clampByte(center + (center - avg) * k * 2.2);
-      }
+    for (let x = 1; x < width - 1; x++) {
+      const idx = rowOff + x * 4;
+      const up = idx - stride;
+      const dn = idx + stride;
+      const lf = idx - 4;
+      const rt = idx + 4;
+
+      const cr = src[idx];
+      const cg = src[idx + 1];
+      const cb = src[idx + 2];
+      const nr = cr + (cr - (src[up] + src[dn] + src[lf] + src[rt]) * 0.25) * k;
+      const ng = cg + (cg - (src[up + 1] + src[dn + 1] + src[lf + 1] + src[rt + 1]) * 0.25) * k;
+      const nb = cb + (cb - (src[up + 2] + src[dn + 2] + src[lf + 2] + src[rt + 2]) * 0.25) * k;
+      dst[idx] = nr <= 0 ? 0 : nr >= 255 ? 255 : (nr + 0.5) | 0;
+      dst[idx + 1] = ng <= 0 ? 0 : ng >= 255 ? 255 : (ng + 0.5) | 0;
+      dst[idx + 2] = nb <= 0 ? 0 : nb >= 255 ? 255 : (nb + 0.5) | 0;
       dst[idx + 3] = src[idx + 3];
     }
+
+    // Right border pixel
+    const rIdx = rowOff + (width - 1) * 4;
+    dst[rIdx] = src[rIdx];
+    dst[rIdx + 1] = src[rIdx + 1];
+    dst[rIdx + 2] = src[rIdx + 2];
+    dst[rIdx + 3] = src[rIdx + 3];
   }
 
   return dst;
@@ -200,102 +228,190 @@ function applySharpness(src: Uint8ClampedArray, width: number, height: number, a
 
 /**
  * Main non-destructive pixel pipeline. Returns a fresh ImageData copy.
+ * Uses a precomputed 256-entry LUT for 1D tone transforms and fast inline clamping
+ * so slider previews stay silky-smooth at 60fps.
  */
 export function applyAdjustmentsToImageData(source: ImageData, adj: ImageAdjustments): ImageData {
   const { width, height } = source;
+  const srcData = source.data;
   if (areAdjustmentsNeutral(adj)) {
-    return new ImageData(new Uint8ClampedArray(source.data), width, height);
+    return new ImageData(new Uint8ClampedArray(srcData), width, height);
   }
 
-  let data = new Uint8ClampedArray(source.data);
+  const len = srcData.length;
+  let data: Uint8ClampedArray<ArrayBuffer> = new Uint8ClampedArray(len);
 
-  // Per-pixel color transforms
-  const brightnessOffset = adj.brightness * 2.1;
-  const exposureMult = Math.pow(2, adj.exposure / 65);
-  const contrastVal = adj.contrast * 2.0;
-  const contrastFactor = (259 * (contrastVal + 255)) / (255 * (259 - contrastVal));
-  const satFactor = 1 + adj.saturation / 100;
-  const tempShift = adj.temperature * 0.65;
+  const hasExp = adj.exposure !== 0;
+  const hasBri = adj.brightness !== 0;
+  const hasCon = adj.contrast !== 0;
+  const hasTemp = adj.temperature !== 0;
+  const hasSat = adj.saturation !== 0;
   const hasHue = adj.hue !== 0;
-  const hueMat = hasHue ? buildHueMatrix(adj.hue) : null;
+  const hasGray = adj.grayscale;
+  const hasSepia = adj.sepia;
+  const hasBw = adj.bwEnabled;
 
-  for (let i = 0; i < data.length; i += 4) {
-    let r = data[i];
-    let g = data[i + 1];
-    let b = data[i + 2];
+  // Build fast 256-entry LUT for combined exposure -> brightness -> contrast
+  const hasLut = hasExp || hasBri || hasCon;
+  const hasPostLut = hasTemp || hasSat || hasHue || hasGray || hasSepia || hasBw;
 
-    // Exposure
-    if (adj.exposure !== 0) {
-      r *= exposureMult;
-      g *= exposureMult;
-      b *= exposureMult;
+  if (hasLut) {
+    const exposureMult = hasExp ? Math.pow(2, adj.exposure / 65) : 1;
+    const brightnessOffset = adj.brightness * 2.1;
+    const contrastVal = adj.contrast * 2.0;
+    const contrastFactor = hasCon ? (259 * (contrastVal + 255)) / (255 * (259 - contrastVal)) : 1;
+
+    if (!hasPostLut) {
+      // Ultra-fast LUT-only path (zero float ops per pixel)
+      const lut = new Uint8Array(256);
+      for (let v = 0; v < 256; v++) {
+        let c = v;
+        if (hasExp) c *= exposureMult;
+        if (hasBri) c += brightnessOffset;
+        if (hasCon) c = contrastFactor * (c - 128) + 128;
+        lut[v] = c <= 0 ? 0 : c >= 255 ? 255 : (c + 0.5) | 0;
+      }
+      for (let i = 0; i < len; i += 4) {
+        data[i] = lut[srcData[i]];
+        data[i + 1] = lut[srcData[i + 1]];
+        data[i + 2] = lut[srcData[i + 2]];
+        data[i + 3] = srcData[i + 3];
+      }
+    } else {
+      const lutF = new Float32Array(256);
+      for (let v = 0; v < 256; v++) {
+        let c = v;
+        if (hasExp) c *= exposureMult;
+        if (hasBri) c += brightnessOffset;
+        if (hasCon) c = contrastFactor * (c - 128) + 128;
+        lutF[v] = c;
+      }
+      const satFactor = 1 + adj.saturation / 100;
+      const tempShift = adj.temperature * 0.65;
+      const tempG = tempShift * 0.12;
+      const hueMat = hasHue ? buildHueMatrix(adj.hue) : null;
+      const h0 = hueMat ? hueMat[0] : 0;
+      const h1 = hueMat ? hueMat[1] : 0;
+      const h2 = hueMat ? hueMat[2] : 0;
+      const h3 = hueMat ? hueMat[3] : 0;
+      const h4 = hueMat ? hueMat[4] : 0;
+      const h5 = hueMat ? hueMat[5] : 0;
+      const h6 = hueMat ? hueMat[6] : 0;
+      const h7 = hueMat ? hueMat[7] : 0;
+      const h8 = hueMat ? hueMat[8] : 0;
+      const bwThr = adj.bwThreshold;
+
+      for (let i = 0; i < len; i += 4) {
+        let r = lutF[srcData[i]];
+        let g = lutF[srcData[i + 1]];
+        let b = lutF[srcData[i + 2]];
+
+        if (hasTemp) {
+          r += tempShift;
+          g += tempG;
+          b -= tempShift;
+        }
+        if (hasSat) {
+          const gray = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+          r = gray + (r - gray) * satFactor;
+          g = gray + (g - gray) * satFactor;
+          b = gray + (b - gray) * satFactor;
+        }
+        if (hueMat) {
+          const nr = r * h0 + g * h1 + b * h2;
+          const ng = r * h3 + g * h4 + b * h5;
+          const nb = r * h6 + g * h7 + b * h8;
+          r = nr;
+          g = ng;
+          b = nb;
+        }
+        if (hasGray) {
+          const lum = 0.299 * r + 0.587 * g + 0.114 * b;
+          r = g = b = lum;
+        }
+        if (hasSepia) {
+          const sr = r * 0.393 + g * 0.769 + b * 0.189;
+          const sg = r * 0.349 + g * 0.686 + b * 0.168;
+          const sb = r * 0.272 + g * 0.534 + b * 0.131;
+          r = sr;
+          g = sg;
+          b = sb;
+        }
+        if (hasBw) {
+          const lum = 0.299 * r + 0.587 * g + 0.114 * b;
+          r = g = b = lum >= bwThr ? 255 : 0;
+        }
+
+        data[i] = r <= 0 ? 0 : r >= 255 ? 255 : (r + 0.5) | 0;
+        data[i + 1] = g <= 0 ? 0 : g >= 255 ? 255 : (g + 0.5) | 0;
+        data[i + 2] = b <= 0 ? 0 : b >= 255 ? 255 : (b + 0.5) | 0;
+        data[i + 3] = srcData[i + 3];
+      }
     }
+  } else if (hasPostLut) {
+    const satFactor = 1 + adj.saturation / 100;
+    const tempShift = adj.temperature * 0.65;
+    const tempG = tempShift * 0.12;
+    const hueMat = hasHue ? buildHueMatrix(adj.hue) : null;
+    const h0 = hueMat ? hueMat[0] : 0;
+    const h1 = hueMat ? hueMat[1] : 0;
+    const h2 = hueMat ? hueMat[2] : 0;
+    const h3 = hueMat ? hueMat[3] : 0;
+    const h4 = hueMat ? hueMat[4] : 0;
+    const h5 = hueMat ? hueMat[5] : 0;
+    const h6 = hueMat ? hueMat[6] : 0;
+    const h7 = hueMat ? hueMat[7] : 0;
+    const h8 = hueMat ? hueMat[8] : 0;
+    const bwThr = adj.bwThreshold;
 
-    // Brightness
-    if (adj.brightness !== 0) {
-      r += brightnessOffset;
-      g += brightnessOffset;
-      b += brightnessOffset;
+    for (let i = 0; i < len; i += 4) {
+      let r = srcData[i];
+      let g = srcData[i + 1];
+      let b = srcData[i + 2];
+
+      if (hasTemp) {
+        r += tempShift;
+        g += tempG;
+        b -= tempShift;
+      }
+      if (hasSat) {
+        const gray = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+        r = gray + (r - gray) * satFactor;
+        g = gray + (g - gray) * satFactor;
+        b = gray + (b - gray) * satFactor;
+      }
+      if (hueMat) {
+        const nr = r * h0 + g * h1 + b * h2;
+        const ng = r * h3 + g * h4 + b * h5;
+        const nb = r * h6 + g * h7 + b * h8;
+        r = nr;
+        g = ng;
+        b = nb;
+      }
+      if (hasGray) {
+        const lum = 0.299 * r + 0.587 * g + 0.114 * b;
+        r = g = b = lum;
+      }
+      if (hasSepia) {
+        const sr = r * 0.393 + g * 0.769 + b * 0.189;
+        const sg = r * 0.349 + g * 0.686 + b * 0.168;
+        const sb = r * 0.272 + g * 0.534 + b * 0.131;
+        r = sr;
+        g = sg;
+        b = sb;
+      }
+      if (hasBw) {
+        const lum = 0.299 * r + 0.587 * g + 0.114 * b;
+        r = g = b = lum >= bwThr ? 255 : 0;
+      }
+
+      data[i] = r <= 0 ? 0 : r >= 255 ? 255 : (r + 0.5) | 0;
+      data[i + 1] = g <= 0 ? 0 : g >= 255 ? 255 : (g + 0.5) | 0;
+      data[i + 2] = b <= 0 ? 0 : b >= 255 ? 255 : (b + 0.5) | 0;
+      data[i + 3] = srcData[i + 3];
     }
-
-    // Contrast
-    if (adj.contrast !== 0) {
-      r = contrastFactor * (r - 128) + 128;
-      g = contrastFactor * (g - 128) + 128;
-      b = contrastFactor * (b - 128) + 128;
-    }
-
-    // Temperature
-    if (adj.temperature !== 0) {
-      r += tempShift;
-      g += tempShift * 0.12;
-      b -= tempShift;
-    }
-
-    // Saturation
-    if (adj.saturation !== 0) {
-      const gray = 0.2126 * r + 0.7152 * g + 0.0722 * b;
-      r = gray + (r - gray) * satFactor;
-      g = gray + (g - gray) * satFactor;
-      b = gray + (b - gray) * satFactor;
-    }
-
-    // Hue rotation
-    if (hueMat) {
-      const nr = r * hueMat[0] + g * hueMat[1] + b * hueMat[2];
-      const ng = r * hueMat[3] + g * hueMat[4] + b * hueMat[5];
-      const nb = r * hueMat[6] + g * hueMat[7] + b * hueMat[8];
-      r = nr;
-      g = ng;
-      b = nb;
-    }
-
-    // Grayscale
-    if (adj.grayscale) {
-      const lum = 0.299 * r + 0.587 * g + 0.114 * b;
-      r = g = b = lum;
-    }
-
-    // Sepia
-    if (adj.sepia) {
-      const sr = r * 0.393 + g * 0.769 + b * 0.189;
-      const sg = r * 0.349 + g * 0.686 + b * 0.168;
-      const sb = r * 0.272 + g * 0.534 + b * 0.131;
-      r = sr;
-      g = sg;
-      b = sb;
-    }
-
-    // Black & White Threshold
-    if (adj.bwEnabled) {
-      const lum = 0.299 * r + 0.587 * g + 0.114 * b;
-      const bw = lum >= adj.bwThreshold ? 255 : 0;
-      r = g = b = bw;
-    }
-
-    data[i] = clampByte(r);
-    data[i + 1] = clampByte(g);
-    data[i + 2] = clampByte(b);
+  } else {
+    data.set(srcData);
   }
 
   // Spatial filters

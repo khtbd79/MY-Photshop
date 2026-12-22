@@ -5,19 +5,41 @@ import {
   Wand2,
   Trash2,
   Layers,
-  Bold,
-  Italic,
 } from 'lucide-react';
 import type {
   BrushSettings,
   CanvasOverlay,
+  ContentAwareMoveMode,
   CropRect,
+  HealingBlendMode,
+  HealingMode,
+  HealingSettings,
   ImageAdjustments,
-  ShapeToolSettings,
-  TextToolSettings,
+  MarqueeMode,
+  MarqueeOp,
+  MarqueeSettings,
+  MarqueeStyle,
+  PatchToolMode,
+  SpotHealingType,
+  ToningMode,
+  ToningRange,
+  ToningSettings,
   ToolId,
 } from '../types';
-import { SYSTEM_FONTS } from '../tools/toolMeta';
+import {
+  BurnIcon,
+  ContentAwareMoveIcon,
+  DodgeIcon,
+  EllipseMarqueeIcon,
+  HealingBrushIcon,
+  PatchIcon,
+  RectMarqueeIcon,
+  RedEyeIcon,
+  SingleColMarqueeIcon,
+  SingleRowMarqueeIcon,
+  SpongeIcon,
+  SpotHealingIcon,
+} from './LeftToolPanel';
 import { areAdjustmentsNeutral } from '../image-engine/filters';
 import { fromPixels, getShortFormatLabel } from '../image-engine/units';
 
@@ -31,8 +53,10 @@ interface RightPanelProps {
   activeTool: ToolId;
   adjustments: ImageAdjustments;
   brushSettings: BrushSettings;
-  textSettings: TextToolSettings;
-  shapeSettings: ShapeToolSettings;
+  toningSettings: ToningSettings;
+  healingSettings: HealingSettings;
+  marqueeSettings: MarqueeSettings;
+  selectionBounds: CropRect | null;
   cropRect: CropRect | null;
   cropAspect: number | null;
   overlays: CanvasOverlay[];
@@ -46,8 +70,16 @@ interface RightPanelProps {
   onAutoContrast: () => void;
   onAutoColor: () => void;
   onChangeBrush: (patch: Partial<BrushSettings>) => void;
-  onChangeText: (patch: Partial<TextToolSettings>) => void;
-  onChangeShape: (patch: Partial<ShapeToolSettings>) => void;
+  onChangeToning: (patch: Partial<ToningSettings>) => void;
+  onChangeHealing: (patch: Partial<HealingSettings>) => void;
+  onChangeMarquee: (patch: Partial<MarqueeSettings>) => void;
+  onSelectAll: () => void;
+  onInvertSelection: () => void;
+  onDeselect: () => void;
+  onCropToSelection: () => void;
+  onOpenFill: () => void;
+  onClearSelection: () => void;
+  onSelectTool: (tool: ToolId) => void;
   onChangeCropAspect: (aspect: number | null) => void;
   onApplyCrop: () => void;
   onOpenResize: () => void;
@@ -68,7 +100,7 @@ interface SliderRowProps {
   onChange: (val: number) => void;
 }
 
-const SliderRow: React.FC<SliderRowProps> = ({ label, value, min, max, step = 1, suffix = '', trackBg, onChange }) => (
+const SliderRow: React.FC<SliderRowProps> = React.memo(({ label, value, min, max, step = 1, suffix = '', trackBg, onChange }) => (
   <div className="space-y-0.5">
     <div className="flex items-center justify-between text-[11px]">
       <span className="text-slate-600 dark:text-zinc-300">{label}</span>
@@ -88,9 +120,9 @@ const SliderRow: React.FC<SliderRowProps> = ({ label, value, min, max, step = 1,
       className="studio-slider w-full block"
     />
   </div>
-);
+));
 
-export const RightPanel: React.FC<RightPanelProps> = ({
+export const RightPanel: React.FC<RightPanelProps> = React.memo(({
   hasImage,
   colorMode,
   width,
@@ -100,8 +132,10 @@ export const RightPanel: React.FC<RightPanelProps> = ({
   activeTool,
   adjustments,
   brushSettings,
-  textSettings,
-  shapeSettings,
+  toningSettings,
+  healingSettings,
+  marqueeSettings,
+  selectionBounds,
   cropRect,
   cropAspect,
   overlays,
@@ -115,8 +149,16 @@ export const RightPanel: React.FC<RightPanelProps> = ({
   onAutoContrast,
   onAutoColor,
   onChangeBrush,
-  onChangeText,
-  onChangeShape,
+  onChangeToning,
+  onChangeHealing,
+  onChangeMarquee,
+  onSelectAll,
+  onInvertSelection,
+  onDeselect,
+  onCropToSelection,
+  onOpenFill,
+  onClearSelection,
+  onSelectTool,
   onChangeCropAspect,
   onApplyCrop,
   onOpenResize,
@@ -183,6 +225,227 @@ export const RightPanel: React.FC<RightPanelProps> = ({
       </section>
 
       {/* Tool-Specific Settings */}
+      {hasImage &&
+        (activeTool === 'rectMarquee' ||
+          activeTool === 'ellipseMarquee' ||
+          activeTool === 'singleRowMarquee' ||
+          activeTool === 'singleColMarquee') && (
+          <section className={sectionClass}>
+            <div className="flex items-center justify-between">
+              <h2 className={headingClass}>
+                {activeTool === 'rectMarquee'
+                  ? 'Rectangular Marquee'
+                  : activeTool === 'ellipseMarquee'
+                  ? 'Elliptical Marquee'
+                  : activeTool === 'singleRowMarquee'
+                  ? 'Single Row Marquee'
+                  : 'Single Column Marquee'}
+              </h2>
+              <span className="text-[10px] font-mono text-slate-400 dark:text-zinc-500">Shortcut: M</span>
+            </div>
+
+            {/* 4-Tool Marquee Sub-switcher */}
+            <div className="grid grid-cols-4 gap-1">
+              {(
+                [
+                  { id: 'rectMarquee', title: 'Rectangular Marquee (M)', Icon: RectMarqueeIcon },
+                  { id: 'ellipseMarquee', title: 'Elliptical Marquee (M)', Icon: EllipseMarqueeIcon },
+                  { id: 'singleRowMarquee', title: 'Single Row Marquee', Icon: SingleRowMarqueeIcon },
+                  { id: 'singleColMarquee', title: 'Single Column Marquee', Icon: SingleColMarqueeIcon },
+                ] as Array<{ id: MarqueeMode; title: string; Icon: React.ComponentType<{ className?: string }> }>
+              ).map(({ id, title, Icon }) => {
+                const active = activeTool === id;
+                return (
+                  <button
+                    key={id}
+                    onClick={() => onSelectTool(id)}
+                    title={title}
+                    className={`py-1.5 rounded flex items-center justify-center border transition-colors cursor-pointer ${
+                      active
+                        ? 'bg-blue-600 text-white border-blue-600'
+                        : 'bg-white dark:bg-zinc-800/80 text-slate-700 dark:text-zinc-300 border-slate-300 dark:border-zinc-700 hover:bg-slate-100 dark:hover:bg-zinc-700'
+                    }`}
+                  >
+                    <Icon className="w-3.5 h-3.5" />
+                  </button>
+                );
+              })}
+            </div>
+
+            {/* Selection Operation Mode (New / Add / Subtract / Intersect) */}
+            <div className="space-y-1">
+              <span className="text-[11px] text-slate-600 dark:text-zinc-300 block">Mode</span>
+              <div className="grid grid-cols-4 gap-1">
+                {(
+                  [
+                    { id: 'new', title: 'New selection', icon: 'M3 3h10v10H3z' },
+                    { id: 'add', title: 'Add to selection', icon: 'M3 3h8v8H3zM9 9h8v8H9z' },
+                    { id: 'subtract', title: 'Subtract from selection', icon: 'M3 3h8v8H3z' },
+                    { id: 'intersect', title: 'Intersect with selection', icon: 'M7 7h6v6H7z' },
+                  ] as Array<{ id: MarqueeOp; title: string; icon: string }>
+                ).map((op) => {
+                  const active = marqueeSettings.operation === op.id;
+                  return (
+                    <button
+                      key={op.id}
+                      onClick={() => onChangeMarquee({ operation: op.id })}
+                      title={op.title}
+                      className={`py-1 rounded flex items-center justify-center border transition-colors cursor-pointer ${
+                        active
+                          ? 'bg-blue-600 text-white border-blue-600'
+                          : 'bg-white dark:bg-zinc-800/80 text-slate-700 dark:text-zinc-300 border-slate-300 dark:border-zinc-700 hover:bg-slate-100 dark:hover:bg-zinc-700'
+                      }`}
+                    >
+                      <svg viewBox="0 0 20 20" className="w-3.5 h-3.5" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true">
+                        {op.id === 'new' && <rect x="4" y="4" width="12" height="12" fill="currentColor" fillOpacity="0.28" />}
+                        {op.id === 'add' && (
+                          <>
+                            <rect x="3" y="3" width="9" height="9" fill="currentColor" fillOpacity="0.35" />
+                            <rect x="8" y="8" width="9" height="9" fill="currentColor" fillOpacity="0.35" />
+                          </>
+                        )}
+                        {op.id === 'subtract' && (
+                          <>
+                            <rect x="3" y="3" width="9" height="9" fill="currentColor" fillOpacity="0.35" />
+                            <rect x="8" y="8" width="9" height="9" strokeDasharray="2 1.8" />
+                          </>
+                        )}
+                        {op.id === 'intersect' && (
+                          <>
+                            <rect x="3" y="3" width="9" height="9" opacity="0.55" />
+                            <rect x="8" y="8" width="9" height="9" opacity="0.55" />
+                            <rect x="8" y="8" width="4" height="4" fill="currentColor" />
+                          </>
+                        )}
+                      </svg>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            <SliderRow
+              label="Feather"
+              value={marqueeSettings.feather}
+              min={0}
+              max={100}
+              suffix=" px"
+              onChange={(feather) => onChangeMarquee({ feather })}
+            />
+
+            {activeTool === 'ellipseMarquee' && (
+              <label className="flex items-center gap-2 text-[11px] text-slate-700 dark:text-zinc-200 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={marqueeSettings.antiAlias}
+                  onChange={(e) => onChangeMarquee({ antiAlias: e.target.checked })}
+                  className="accent-blue-600"
+                />
+                Anti-alias
+              </label>
+            )}
+
+            {(activeTool === 'rectMarquee' || activeTool === 'ellipseMarquee') && (
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between gap-2 text-[11px]">
+                  <span className="text-slate-600 dark:text-zinc-300">Style</span>
+                  <select
+                    value={marqueeSettings.style}
+                    onChange={(e) => onChangeMarquee({ style: e.target.value as MarqueeStyle })}
+                    className="px-2 py-1 rounded text-[11px] bg-white dark:bg-zinc-900 border border-slate-300 dark:border-zinc-700 text-slate-900 dark:text-zinc-100 cursor-pointer focus:outline-none focus:border-blue-500"
+                  >
+                    <option value="normal">Normal</option>
+                    <option value="fixedRatio">Fixed Ratio</option>
+                    <option value="fixedSize">Fixed Size</option>
+                  </select>
+                </div>
+
+                {marqueeSettings.style !== 'normal' && (
+                  <div className="grid grid-cols-2 gap-1.5">
+                    <label className="flex items-center gap-1 text-[11px] text-slate-600 dark:text-zinc-300">
+                      <span>W</span>
+                      <input
+                        type="number"
+                        min={1}
+                        max={10000}
+                        value={marqueeSettings.width}
+                        onChange={(e) => onChangeMarquee({ width: Math.max(1, Number(e.target.value) || 1) })}
+                        className="w-full px-1.5 py-0.5 rounded text-[11px] font-mono bg-white dark:bg-zinc-900 border border-slate-300 dark:border-zinc-700 text-slate-900 dark:text-zinc-100"
+                      />
+                    </label>
+                    <label className="flex items-center gap-1 text-[11px] text-slate-600 dark:text-zinc-300">
+                      <span>H</span>
+                      <input
+                        type="number"
+                        min={1}
+                        max={10000}
+                        value={marqueeSettings.height}
+                        onChange={(e) => onChangeMarquee({ height: Math.max(1, Number(e.target.value) || 1) })}
+                        className="w-full px-1.5 py-0.5 rounded text-[11px] font-mono bg-white dark:bg-zinc-900 border border-slate-300 dark:border-zinc-700 text-slate-900 dark:text-zinc-100"
+                      />
+                    </label>
+                  </div>
+                )}
+              </div>
+            )}
+
+            <div className="pt-1 border-t border-slate-200 dark:border-zinc-800 space-y-1.5">
+              {selectionBounds && (
+                <div className="text-[11px] font-mono tabular-nums text-slate-600 dark:text-zinc-300">
+                  Selection: {selectionBounds.width} × {selectionBounds.height} px
+                </div>
+              )}
+              <div className="grid grid-cols-3 gap-1">
+                <button
+                  onClick={onSelectAll}
+                  className="py-1 px-1.5 rounded text-[11px] bg-white dark:bg-zinc-800 text-slate-700 dark:text-zinc-200 border border-slate-300 dark:border-zinc-700 hover:bg-slate-100 dark:hover:bg-zinc-700 cursor-pointer"
+                >
+                  All
+                </button>
+                <button
+                  onClick={onInvertSelection}
+                  disabled={!selectionBounds}
+                  className="py-1 px-1.5 rounded text-[11px] bg-white dark:bg-zinc-800 text-slate-700 dark:text-zinc-200 border border-slate-300 dark:border-zinc-700 hover:bg-slate-100 dark:hover:bg-zinc-700 disabled:opacity-40 cursor-pointer"
+                >
+                  Invert
+                </button>
+                <button
+                  onClick={onDeselect}
+                  disabled={!selectionBounds}
+                  className="py-1 px-1.5 rounded text-[11px] bg-white dark:bg-zinc-800 text-slate-700 dark:text-zinc-200 border border-slate-300 dark:border-zinc-700 hover:bg-slate-100 dark:hover:bg-zinc-700 disabled:opacity-40 cursor-pointer"
+                >
+                  Deselect
+                </button>
+                <button
+                  onClick={onCropToSelection}
+                  disabled={!selectionBounds}
+                  className="py-1 px-1.5 rounded text-[11px] bg-blue-600 text-white border border-blue-600 hover:bg-blue-500 disabled:opacity-40 cursor-pointer"
+                >
+                  Crop
+                </button>
+                <button
+                  onClick={onOpenFill}
+                  disabled={!selectionBounds}
+                  className="py-1 px-1.5 rounded text-[11px] bg-white dark:bg-zinc-800 text-slate-700 dark:text-zinc-200 border border-slate-300 dark:border-zinc-700 hover:bg-slate-100 dark:hover:bg-zinc-700 disabled:opacity-40 cursor-pointer"
+                >
+                  Fill
+                </button>
+                <button
+                  onClick={onClearSelection}
+                  disabled={!selectionBounds}
+                  className="py-1 px-1.5 rounded text-[11px] bg-white dark:bg-zinc-800 text-red-600 dark:text-red-400 border border-slate-300 dark:border-zinc-700 hover:bg-red-50 dark:hover:bg-red-950/30 disabled:opacity-40 cursor-pointer"
+                >
+                  Delete
+                </button>
+              </div>
+            </div>
+
+            <p className="text-[11px] text-slate-500 dark:text-zinc-400">
+              Drag to select. Hold Shift for square/circle, Alt from center. Ctrl+A All · Ctrl+D Deselect · Ctrl+Shift+I Invert · Delete to clear.
+            </p>
+          </section>
+        )}
+
       {hasImage && (activeTool === 'brush' || activeTool === 'eraser') && (
         <section className={sectionClass}>
           <h2 className={headingClass}>{activeTool === 'brush' ? 'Brush Settings' : 'Eraser Settings'}</h2>
@@ -190,7 +453,7 @@ export const RightPanel: React.FC<RightPanelProps> = ({
             label="Size"
             value={brushSettings.size}
             min={2}
-            max={160}
+            max={300}
             suffix=" px"
             onChange={(size) => onChangeBrush({ size })}
           />
@@ -265,130 +528,350 @@ export const RightPanel: React.FC<RightPanelProps> = ({
         </section>
       )}
 
-      {hasImage && activeTool === 'text' && (
-        <section className={sectionClass}>
-          <h2 className={headingClass}>Text Settings</h2>
-          <input
-            type="text"
-            value={textSettings.text}
-            onChange={(e) => onChangeText({ text: e.target.value })}
-            placeholder="Text to place on click"
-            className="w-full px-2.5 py-1.5 rounded text-xs bg-white dark:bg-zinc-900 border border-slate-300 dark:border-zinc-700 text-slate-900 dark:text-zinc-100 focus:outline-none focus:border-blue-500"
-          />
-          <div className="grid grid-cols-2 gap-2">
-            <select
-              value={textSettings.fontFamily}
-              onChange={(e) => onChangeText({ fontFamily: e.target.value })}
-              className="px-2 py-1 rounded text-[11px] bg-white dark:bg-zinc-900 border border-slate-300 dark:border-zinc-700 text-slate-900 dark:text-zinc-100"
-            >
-              {SYSTEM_FONTS.map((f) => (
-                <option key={f} value={f}>
-                  {f}
-                </option>
-              ))}
-            </select>
-            <input
-              type="number"
-              min={8}
-              max={240}
-              value={textSettings.fontSize}
-              onChange={(e) => onChangeText({ fontSize: Math.max(8, Number(e.target.value) || 24) })}
-              className="px-2 py-1 rounded text-[11px] font-mono bg-white dark:bg-zinc-900 border border-slate-300 dark:border-zinc-700 text-slate-900 dark:text-zinc-100"
-            />
-          </div>
-          <div className="flex items-center justify-between gap-2">
-            <div className="flex items-center gap-1">
-              <button
-                onClick={() => onChangeText({ bold: !textSettings.bold })}
-                title="Bold"
-                className={`p-1.5 rounded border cursor-pointer ${
-                  textSettings.bold
-                    ? 'bg-blue-600 text-white border-blue-600'
-                    : 'bg-white dark:bg-zinc-800 text-slate-700 dark:text-zinc-300 border-slate-300 dark:border-zinc-700'
-                }`}
-              >
-                <Bold className="w-3.5 h-3.5" />
-              </button>
-              <button
-                onClick={() => onChangeText({ italic: !textSettings.italic })}
-                title="Italic"
-                className={`p-1.5 rounded border cursor-pointer ${
-                  textSettings.italic
-                    ? 'bg-blue-600 text-white border-blue-600'
-                    : 'bg-white dark:bg-zinc-800 text-slate-700 dark:text-zinc-300 border-slate-300 dark:border-zinc-700'
-                }`}
-              >
-                <Italic className="w-3.5 h-3.5" />
-              </button>
+      {/* Healing Tools Settings (Spot Healing, Healing Brush, Patch, Content-Aware Move, Red Eye) */}
+      {hasImage &&
+        (activeTool === 'spotHealing' ||
+          activeTool === 'healingBrush' ||
+          activeTool === 'patch' ||
+          activeTool === 'contentAwareMove' ||
+          activeTool === 'redEye') && (
+          <section className={sectionClass}>
+            <div className="flex items-center justify-between">
+              <h2 className={headingClass}>
+                {activeTool === 'spotHealing'
+                  ? 'Spot Healing Brush'
+                  : activeTool === 'healingBrush'
+                  ? 'Healing Brush'
+                  : activeTool === 'patch'
+                  ? 'Patch Tool'
+                  : activeTool === 'contentAwareMove'
+                  ? 'Content-Aware Move'
+                  : 'Red Eye Tool'}
+              </h2>
+              <span className="text-[10px] font-mono text-slate-400 dark:text-zinc-500">Shortcut: J</span>
             </div>
-            <input
-              type="color"
-              value={textSettings.color}
-              onChange={(e) => onChangeText({ color: e.target.value })}
-              className="w-9 h-7 rounded border border-slate-300 dark:border-zinc-700 cursor-pointer bg-transparent"
-            />
-          </div>
-          <p className="text-[11px] text-slate-500 dark:text-zinc-400">
-            Click anywhere on the canvas to add text. Use Move tool to reposition.
-          </p>
-        </section>
-      )}
 
-      {hasImage && activeTool === 'shape' && (
-        <section className={sectionClass}>
-          <h2 className={headingClass}>Shape Settings</h2>
-          <div className="grid grid-cols-3 gap-1">
-            {(['rect', 'circle', 'line'] as const).map((s) => (
-              <button
-                key={s}
-                onClick={() => onChangeShape({ shape: s })}
-                className={`py-1 rounded text-[11px] font-medium border capitalize cursor-pointer ${
-                  shapeSettings.shape === s
-                    ? 'bg-blue-600 text-white border-blue-600'
-                    : 'bg-white dark:bg-zinc-800 text-slate-700 dark:text-zinc-300 border-slate-300 dark:border-zinc-700'
-                }`}
-              >
-                {s === 'rect' ? 'Rectangle' : s}
-              </button>
-            ))}
-          </div>
-          <SliderRow
-            label="Outline Width"
-            value={shapeSettings.strokeWidth}
-            min={0}
-            max={24}
-            suffix=" px"
-            onChange={(strokeWidth) => onChangeShape({ strokeWidth })}
-          />
-          <div className="flex items-center justify-between text-[11px]">
-            <span className="text-slate-600 dark:text-zinc-300">Outline Color</span>
-            <input
-              type="color"
-              value={shapeSettings.strokeColor}
-              onChange={(e) => onChangeShape({ strokeColor: e.target.value })}
-              className="w-8 h-6 rounded border border-slate-300 dark:border-zinc-700 cursor-pointer bg-transparent"
-            />
-          </div>
-          {shapeSettings.shape !== 'line' && (
-            <div className="flex items-center justify-between text-[11px]">
-              <label className="flex items-center gap-1.5 text-slate-600 dark:text-zinc-300 cursor-pointer">
+            {/* 5-Tool Sub-switcher */}
+            <div className="grid grid-cols-5 gap-1">
+              {(
+                [
+                  { id: 'spotHealing', title: 'Spot Healing Brush', Icon: SpotHealingIcon },
+                  { id: 'healingBrush', title: 'Healing Brush (Alt+Click)', Icon: HealingBrushIcon },
+                  { id: 'patch', title: 'Patch Tool', Icon: PatchIcon },
+                  { id: 'contentAwareMove', title: 'Content-Aware Move', Icon: ContentAwareMoveIcon },
+                  { id: 'redEye', title: 'Red Eye Tool', Icon: RedEyeIcon },
+                ] as Array<{ id: HealingMode; title: string; Icon: React.ComponentType<{ className?: string }> }>
+              ).map(({ id, title, Icon }) => {
+                const active = activeTool === id;
+                return (
+                  <button
+                    key={id}
+                    onClick={() => onSelectTool(id)}
+                    title={title}
+                    className={`py-1.5 rounded flex items-center justify-center border transition-colors cursor-pointer ${
+                      active
+                        ? 'bg-blue-600 text-white border-blue-600'
+                        : 'bg-white dark:bg-zinc-800/80 text-slate-700 dark:text-zinc-300 border-slate-300 dark:border-zinc-700 hover:bg-slate-100 dark:hover:bg-zinc-700'
+                    }`}
+                  >
+                    <Icon className="w-3.5 h-3.5" />
+                  </button>
+                );
+              })}
+            </div>
+
+            {(activeTool === 'spotHealing' || activeTool === 'healingBrush') && (
+              <>
+                <SliderRow
+                  label="Brush Size"
+                  value={healingSettings.size}
+                  min={4}
+                  max={300}
+                  suffix=" px"
+                  onChange={(size) => onChangeHealing({ size })}
+                />
+                <SliderRow
+                  label="Hardness"
+                  value={healingSettings.hardness}
+                  min={0}
+                  max={100}
+                  suffix="%"
+                  onChange={(hardness) => onChangeHealing({ hardness })}
+                />
+                <div className="flex items-center justify-between gap-2 text-[11px]">
+                  <span className="text-slate-600 dark:text-zinc-300">Mode</span>
+                  <select
+                    value={healingSettings.blendMode}
+                    onChange={(e) => onChangeHealing({ blendMode: e.target.value as HealingBlendMode })}
+                    className="px-2 py-1 rounded text-[11px] bg-white dark:bg-zinc-900 border border-slate-300 dark:border-zinc-700 text-slate-900 dark:text-zinc-100 cursor-pointer focus:outline-none focus:border-blue-500"
+                  >
+                    <option value="normal">Normal</option>
+                    <option value="replace">Replace</option>
+                    <option value="darken">Darken</option>
+                    <option value="lighten">Lighten</option>
+                  </select>
+                </div>
+              </>
+            )}
+
+            {activeTool === 'spotHealing' && (
+              <div className="space-y-1">
+                <span className="text-[11px] text-slate-600 dark:text-zinc-300 block">Type</span>
+                <div className="grid grid-cols-1 gap-1">
+                  {(
+                    [
+                      { id: 'contentAware', label: 'Content-Aware' },
+                      { id: 'createTexture', label: 'Create Texture' },
+                      { id: 'proximityMatch', label: 'Proximity Match' },
+                    ] as Array<{ id: SpotHealingType; label: string }>
+                  ).map((opt) => (
+                    <button
+                      key={opt.id}
+                      onClick={() => onChangeHealing({ spotType: opt.id })}
+                      className={`py-1 px-2 rounded text-[11px] font-medium border text-left transition-colors cursor-pointer ${
+                        healingSettings.spotType === opt.id
+                          ? 'bg-blue-600 text-white border-blue-600'
+                          : 'bg-white dark:bg-zinc-800/80 text-slate-700 dark:text-zinc-300 border-slate-300 dark:border-zinc-700 hover:bg-slate-100 dark:hover:bg-zinc-700'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {activeTool === 'healingBrush' && (
+              <label className="flex items-center gap-2 text-[11px] text-slate-700 dark:text-zinc-200 cursor-pointer pt-0.5">
                 <input
                   type="checkbox"
-                  checked={shapeSettings.fillEnabled}
-                  onChange={(e) => onChangeShape({ fillEnabled: e.target.checked })}
+                  checked={healingSettings.aligned}
+                  onChange={(e) => onChangeHealing({ aligned: e.target.checked })}
                   className="accent-blue-600"
                 />
-                Fill Shape
+                Aligned Sample Point
               </label>
-              <input
-                type="color"
-                disabled={!shapeSettings.fillEnabled}
-                value={shapeSettings.fillColor}
-                onChange={(e) => onChangeShape({ fillColor: e.target.value })}
-                className="w-8 h-6 rounded border border-slate-300 dark:border-zinc-700 cursor-pointer bg-transparent disabled:opacity-40"
+            )}
+
+            {activeTool === 'patch' && (
+              <div className="space-y-1">
+                <span className="text-[11px] text-slate-600 dark:text-zinc-300 block">Patch</span>
+                <div className="grid grid-cols-2 gap-1">
+                  {(
+                    [
+                      { id: 'source', label: 'Source' },
+                      { id: 'destination', label: 'Destination' },
+                    ] as Array<{ id: PatchToolMode; label: string }>
+                  ).map((opt) => (
+                    <button
+                      key={opt.id}
+                      onClick={() => onChangeHealing({ patchMode: opt.id })}
+                      className={`py-1 rounded text-[11px] font-medium border transition-colors cursor-pointer ${
+                        healingSettings.patchMode === opt.id
+                          ? 'bg-blue-600 text-white border-blue-600'
+                          : 'bg-white dark:bg-zinc-800 text-slate-700 dark:text-zinc-300 border-slate-300 dark:border-zinc-700 hover:bg-slate-100 dark:hover:bg-zinc-700'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {activeTool === 'contentAwareMove' && (
+              <div className="space-y-1">
+                <span className="text-[11px] text-slate-600 dark:text-zinc-300 block">Mode</span>
+                <div className="grid grid-cols-2 gap-1">
+                  {(
+                    [
+                      { id: 'move', label: 'Move' },
+                      { id: 'extend', label: 'Extend' },
+                    ] as Array<{ id: ContentAwareMoveMode; label: string }>
+                  ).map((opt) => (
+                    <button
+                      key={opt.id}
+                      onClick={() => onChangeHealing({ moveMode: opt.id })}
+                      className={`py-1 rounded text-[11px] font-medium border transition-colors cursor-pointer ${
+                        healingSettings.moveMode === opt.id
+                          ? 'bg-blue-600 text-white border-blue-600'
+                          : 'bg-white dark:bg-zinc-800 text-slate-700 dark:text-zinc-300 border-slate-300 dark:border-zinc-700 hover:bg-slate-100 dark:hover:bg-zinc-700'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {activeTool === 'redEye' && (
+              <>
+                <SliderRow
+                  label="Pupil Size"
+                  value={healingSettings.pupilSize}
+                  min={10}
+                  max={100}
+                  suffix="%"
+                  onChange={(pupilSize) => onChangeHealing({ pupilSize })}
+                />
+                <SliderRow
+                  label="Darken Amount"
+                  value={healingSettings.darkenAmount}
+                  min={10}
+                  max={100}
+                  suffix="%"
+                  onChange={(darkenAmount) => onChangeHealing({ darkenAmount })}
+                />
+              </>
+            )}
+
+            <p className="text-[11px] text-slate-500 dark:text-zinc-400">
+              {activeTool === 'spotHealing'
+                ? 'Paint over any spot, blemish, or scratch to remove seamlessly. Use [ ] or { } to resize.'
+                : activeTool === 'healingBrush'
+                ? 'Hold Alt + Click to sample clean texture, then brush over the target. Use [ ] or { } to resize.'
+                : activeTool === 'patch'
+                ? 'Draw a loop around an area, then drag it onto a clean region to blend seamlessly.'
+                : activeTool === 'contentAwareMove'
+                ? 'Draw a loop around an object, then drag it to move while auto-healing the original spot.'
+                : 'Click or drag a box around a red eye to restore natural dark pupil.'}
+            </p>
+          </section>
+        )}
+
+      {hasImage && (activeTool === 'dodge' || activeTool === 'burn' || activeTool === 'sponge') && (
+        <section className={sectionClass}>
+          <div className="flex items-center justify-between">
+            <h2 className={headingClass}>
+              {activeTool === 'dodge' ? 'Dodge Tool' : activeTool === 'burn' ? 'Burn Tool' : 'Sponge Tool'}
+            </h2>
+            <span className="text-[10px] font-mono text-slate-400 dark:text-zinc-500">Shortcut: O</span>
+          </div>
+
+          {/* 3-Tool Sub-switcher */}
+          <div className="grid grid-cols-3 gap-1">
+            {(
+              [
+                { id: 'dodge', label: 'Dodge', Icon: DodgeIcon },
+                { id: 'burn', label: 'Burn', Icon: BurnIcon },
+                { id: 'sponge', label: 'Sponge', Icon: SpongeIcon },
+              ] as Array<{ id: ToningMode; label: string; Icon: React.ComponentType<{ className?: string }> }>
+            ).map(({ id, label, Icon }) => {
+              const active = activeTool === id;
+              return (
+                <button
+                  key={id}
+                  onClick={() => onSelectTool(id)}
+                  className={`py-1.5 px-1 rounded flex items-center justify-center gap-1 text-[11px] font-medium border transition-colors cursor-pointer ${
+                    active
+                      ? 'bg-blue-600 text-white border-blue-600'
+                      : 'bg-white dark:bg-zinc-800/80 text-slate-700 dark:text-zinc-300 border-slate-300 dark:border-zinc-700 hover:bg-slate-100 dark:hover:bg-zinc-700'
+                  }`}
+                >
+                  <Icon className="w-3.5 h-3.5 shrink-0" />
+                  <span>{label}</span>
+                </button>
+              );
+            })}
+          </div>
+
+          <SliderRow
+            label="Brush Size"
+            value={toningSettings.size}
+            min={4}
+            max={300}
+            suffix=" px"
+            onChange={(size) => onChangeToning({ size })}
+          />
+          <SliderRow
+            label="Hardness"
+            value={toningSettings.hardness}
+            min={0}
+            max={100}
+            suffix="%"
+            onChange={(hardness) => onChangeToning({ hardness })}
+          />
+
+          {activeTool === 'sponge' ? (
+            <>
+              <div className="space-y-1">
+                <span className="text-[11px] text-slate-600 dark:text-zinc-300 block">Mode</span>
+                <div className="grid grid-cols-2 gap-1">
+                  {(['desaturate', 'saturate'] as const).map((m) => (
+                    <button
+                      key={m}
+                      onClick={() => onChangeToning({ spongeMode: m })}
+                      className={`py-1 rounded text-[11px] font-medium border capitalize cursor-pointer ${
+                        toningSettings.spongeMode === m
+                          ? 'bg-blue-600 text-white border-blue-600'
+                          : 'bg-white dark:bg-zinc-800 text-slate-700 dark:text-zinc-300 border-slate-300 dark:border-zinc-700 hover:bg-slate-100 dark:hover:bg-zinc-700'
+                      }`}
+                    >
+                      {m}
+                    </button>
+                  ))}
+                </div>
+              </div>
+              <SliderRow
+                label="Flow"
+                value={toningSettings.spongeFlow}
+                min={1}
+                max={100}
+                suffix="%"
+                onChange={(spongeFlow) => onChangeToning({ spongeFlow })}
               />
-            </div>
+              <label className="flex items-center gap-2 text-[11px] text-slate-700 dark:text-zinc-200 cursor-pointer pt-0.5">
+                <input
+                  type="checkbox"
+                  checked={toningSettings.vibrance}
+                  onChange={(e) => onChangeToning({ vibrance: e.target.checked })}
+                  className="accent-blue-600"
+                />
+                Vibrance (Protect Skin &amp; Saturation)
+              </label>
+            </>
+          ) : (
+            <>
+              <div className="flex items-center justify-between gap-2 text-[11px]">
+                <span className="text-slate-600 dark:text-zinc-300">Range</span>
+                <select
+                  value={toningSettings.range}
+                  onChange={(e) => onChangeToning({ range: e.target.value as ToningRange })}
+                  className="px-2 py-1 rounded text-[11px] bg-white dark:bg-zinc-900 border border-slate-300 dark:border-zinc-700 text-slate-900 dark:text-zinc-100 cursor-pointer focus:outline-none focus:border-blue-500"
+                >
+                  <option value="shadows">Shadows</option>
+                  <option value="midtones">Midtones</option>
+                  <option value="highlights">Highlights</option>
+                </select>
+              </div>
+              <SliderRow
+                label="Exposure"
+                value={toningSettings.exposure}
+                min={1}
+                max={100}
+                suffix="%"
+                onChange={(exposure) => onChangeToning({ exposure })}
+              />
+              <label className="flex items-center gap-2 text-[11px] text-slate-700 dark:text-zinc-200 cursor-pointer pt-0.5">
+                <input
+                  type="checkbox"
+                  checked={toningSettings.protectTones}
+                  onChange={(e) => onChangeToning({ protectTones: e.target.checked })}
+                  className="accent-blue-600"
+                />
+                Protect Tones
+              </label>
+            </>
           )}
+
+          <p className="text-[11px] text-slate-500 dark:text-zinc-400">
+            {activeTool === 'dodge'
+              ? 'Brush to gently lighten selected tones. Press O to cycle tools.'
+              : activeTool === 'burn'
+              ? 'Brush to darken shadows, edges, or hair smoothly. Press O to cycle tools.'
+              : 'Brush to boost or mute color saturation. Press O to cycle tools.'}
+          </p>
         </section>
       )}
 
@@ -693,4 +1176,4 @@ export const RightPanel: React.FC<RightPanelProps> = ({
       )}
     </aside>
   );
-};
+});
